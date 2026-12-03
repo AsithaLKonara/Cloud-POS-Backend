@@ -1,15 +1,12 @@
 import { Router } from 'express';
 import { SuperAdminController } from '../controllers/superadmin.controller';
-import { authenticateJWT, requireRole } from '../middlewares/auth.middleware';
+import { authenticateJWT, requirePlatformAdmin } from '../middlewares/auth.middleware';
 
 const router = Router();
 const controller = new SuperAdminController();
 
-// Guard all superadmin routes with JWT authentication and SuperAdmin role authorization
-router.use(
-  authenticateJWT,
-  requireRole('Super Admin', 'SUPER_ADMIN', 'PLATFORM_ADMIN', 'SUPER_PLATFORM_ADMIN')
-);
+// Guard all superadmin routes strictly with JWT + Platform SuperAdmin operator verification
+router.use(authenticateJWT, requirePlatformAdmin);
 
 // Platform Executive KPIs & Financials
 router.get('/kpis', (req, res) => controller.getKPIs(req, res));

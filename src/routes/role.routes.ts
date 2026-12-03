@@ -1,12 +1,12 @@
 import { Router } from "express";
 import { RoleController } from "../controllers/role.controller";
-import { authenticateJWT, requirePermission } from "../middlewares/auth.middleware";
+import { authenticateJWT, requirePermission, requirePlatformAdmin } from "../middlewares/auth.middleware";
 import { auditLog } from "../middlewares/audit.middleware";
 
 const router = Router();
 
-// Seed default roles and permissions
-router.post("/seed", RoleController.seedRoles);
+// Seed default roles and permissions (Platform SuperAdmin only)
+router.post("/seed", authenticateJWT, requirePlatformAdmin, RoleController.seedRoles);
 
 // Permissions catalog
 router.get("/permissions", authenticateJWT, RoleController.getAllPermissions);

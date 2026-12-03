@@ -184,16 +184,9 @@ export class TenantController {
    */
   async getCurrent(req: Request, res: Response): Promise<void> {
     try {
-      let tenantId = (req as any).tenantId || (req as any).user?.tenantId;
+      const tenantId = (req as any).user?.tenantId || (req as any).tenantId;
       if (!tenantId) {
-        const first = await prisma.tenant.findFirst({
-          where: { status: 'ACTIVE' },
-          select: { id: true },
-        });
-        tenantId = first?.id;
-      }
-      if (!tenantId) {
-        res.status(400).json({ success: false, message: 'No tenant context found.' });
+        res.status(404).json({ success: false, message: 'No tenant workspace associated with this session.' });
         return;
       }
       const tenant = await TenantService.getTenantById(tenantId);

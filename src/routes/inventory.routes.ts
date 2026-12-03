@@ -32,8 +32,8 @@ router.get('/', authenticateJWT, requirePermission("inventory:view_stock"), getI
 router.get('/stats', authenticateJWT, requirePermission("inventory:view_stock"), getStats);
 router.get('/transactions', authenticateJWT, requirePermission("inventory:view_stock"), getTransactions);
 router.post('/adjust', authenticateJWT, requirePermission("inventory:adjust_stock"), auditLog('Inventory', 'UPDATE'), adjustStock);
-router.post('/reserve', reserveStock);
-router.post('/release', releaseStock);
+router.post('/reserve', authenticateJWT, requirePermission("inventory:adjust_stock"), auditLog('Inventory', 'UPDATE'), reserveStock);
+router.post('/release', authenticateJWT, requirePermission("inventory:adjust_stock"), auditLog('Inventory', 'UPDATE'), releaseStock);
 router.get('/transfers', authenticateJWT, requirePermission("inventory:view_stock"), getTransfers);
 router.post('/transfers', authenticateJWT, requirePermission("inventory:stock_transfers"), requirePlanFeature('INTER_BRANCH_TRANSFER'), auditLog('Transfer', 'CREATE'), createTransfer);
 router.put('/transfers/:id/status', authenticateJWT, requirePermission("inventory:stock_transfers"), requirePlanFeature('INTER_BRANCH_TRANSFER'), auditLog('Transfer', 'UPDATE'), updateTransferStatus);

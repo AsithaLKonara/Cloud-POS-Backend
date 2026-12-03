@@ -3,50 +3,87 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { randomUUID } from 'crypto';
-import { optionalAuth } from '../middlewares/auth.middleware';
+import { authenticateJWT, requirePermission, AuthRequest } from '../middlewares/auth.middleware';
 
 const router = Router();
 
 // Base uploads directory
-const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+const ALLOWED_MIME_TO_EXT: Record<string, string[]> = {
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/png': ['.png'],
+  'image/webp': ['.webp'],
+  'image/gif': ['.gif'],
+  'application/pdf': ['.pdf'],
+  'text/csv': ['.csv'],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+  'application/vnd.ms-excel': ['.xls'],
+};
+
+/**
+ * Resolves a tenant-scoped, canonically contained directory inside UPLOADS_DIR.
+ * Prevents path traversal (`..`, leading slashes) and cross-tenant file access.
+ */
+function resolveTenantUploadTarget(req: Request): {
+  dirPath: string;
+  relativeFolder: string;
+} {
+  const user = (req as AuthRequest).user;
+  const rawTenant = (user?.tenantId || 'platform').replace(/[^a-zA-Z0-9_-]/g, '');
+  const tenantSegment = rawTenant || 'platform';
+
+  const rawFolder = (req.body?.folder || req.query?.folder || '').toString();
+  const safeSegments = rawFolder
+    .split('/')
+    .map((seg: string) => seg.replace(/[^a-zA-Z0-9_-]/g, ''))
+    .filter((seg: string) => Boolean(seg) && seg !== '.' && seg !== '..' && seg !== tenantSegment);
+
+  const relativeParts = [tenantSegment, ...safeSegments];
+  const resolved = path.resolve(UPLOADS_DIR, ...relativeParts);
+  const rootPrefix = UPLOADS_DIR.endsWith(path.sep) ? UPLOADS_DIR : `${UPLOADS_DIR}${path.sep}`;
+
+  if (resolved !== UPLOADS_DIR && !resolved.startsWith(rootPrefix)) {
+    throw new Error('Invalid upload folder path.');
+  }
+
+  return {
+    dirPath: resolved,
+    relativeFolder: relativeParts.join('/'),
+  };
+}
+
 // Multer Disk Storage Configuration
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const subfolder = (req.body.folder || req.query.folder || '').toString().replace(/[^a-zA-Z0-9_\-\/]/g, '');
-    const destDir = subfolder ? path.join(UPLOADS_DIR, subfolder) : UPLOADS_DIR;
-    fs.mkdirSync(destDir, { recursive: true });
-    cb(null, destDir);
+  destination: (req, _file, cb) => {
+    try {
+      const { dirPath } = resolveTenantUploadTarget(req);
+      fs.mkdirSync(dirPath, { recursive: true });
+      cb(null, dirPath);
+    } catch (err: any) {
+      cb(err, UPLOADS_DIR);
+    }
   },
-  filename: (req, file, cb) => {
+  filename: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '-').substring(0, 30);
+    const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '-').substring(0, 30) || 'file';
     const uniqueId = randomUUID().substring(0, 8);
     cb(null, `${Date.now()}-${uniqueId}-${cleanName}${ext}`);
   }
 });
 
-// File filter for safety
-const fileFilter = (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-  const allowedMimes = [
-    'image/jpeg',
-    'image/png',
-    'image/webp',
-    'image/gif',
-    'image/svg+xml',
-    'application/pdf',
-    'text/csv',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'application/vnd.ms-excel'
-  ];
+// Strict MIME + Extension allowlist (blocks SVG/HTML/JS stored XSS)
+const fileFilter = (_req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
+  const allowedExts = ALLOWED_MIME_TO_EXT[file.mimetype];
+  const ext = path.extname(file.originalname).toLowerCase();
 
-  if (allowedMimes.includes(file.mimetype)) {
+  if (allowedExts && allowedExts.includes(ext)) {
     cb(null, true);
   } else {
-    cb(new Error(`File type ${file.mimetype} is not supported. Allowed: images, PDF, CSV, Excel.`));
+    cb(new Error(`File type ${file.mimetype} (${ext || 'unknown ext'}) is not supported. Allowed: JPEG, PNG, WebP, GIF, PDF, CSV, Excel.`));
   }
 };
 
@@ -58,13 +95,16 @@ const upload = multer({
   }
 });
 
+// All upload bucket operations require valid JWT authentication
+router.use(authenticateJWT);
+
 /**
  * POST /api/v1/upload (and /upload)
  * Accepts single file ('file' or 'image') or multiple files ('files')
  */
 router.post(
   '/',
-  optionalAuth,
+  requirePermission('media:upload'),
   upload.fields([
     { name: 'file', maxCount: 10 },
     { name: 'image', maxCount: 10 },
@@ -89,21 +129,18 @@ router.post(
         return;
       }
 
-      const subfolder = (req.body.folder || req.query.folder || '').toString().replace(/[^a-zA-Z0-9_\-\/]/g, '');
-      const targetDir = subfolder ? path.join(UPLOADS_DIR, subfolder) : UPLOADS_DIR;
-      if (subfolder && !fs.existsSync(targetDir)) {
-        fs.mkdirSync(targetDir, { recursive: true });
+      const { dirPath, relativeFolder } = resolveTenantUploadTarget(req);
+      if (!fs.existsSync(dirPath)) {
+        fs.mkdirSync(dirPath, { recursive: true });
       }
 
       const results = uploadedFiles.map(f => {
-        if (subfolder) {
-          const expectedPath = path.join(targetDir, f.filename);
-          if (f.path !== expectedPath && fs.existsSync(f.path)) {
-            fs.renameSync(f.path, expectedPath);
-          }
+        const expectedPath = path.join(dirPath, f.filename);
+        if (f.path !== expectedPath && fs.existsSync(f.path)) {
+          fs.renameSync(f.path, expectedPath);
         }
 
-        const relativeUrl = subfolder ? `/uploads/${subfolder}/${f.filename}` : `/uploads/${f.filename}`;
+        const relativeUrl = `/uploads/${relativeFolder}/${f.filename}`;
         return {
           filename: f.filename,
           originalname: f.originalname,
@@ -114,7 +151,6 @@ router.post(
         };
       });
 
-      // If single file was uploaded, return both convenient top-level and data structure
       if (results.length === 1 && results[0]) {
         const single = results[0];
         res.status(201).json({
@@ -142,25 +178,24 @@ router.post(
 
 /**
  * GET /api/v1/upload
- * Lists stored files in the uploads bucket
+ * Lists stored files scoped to the authenticated tenant's folder
  */
-router.get('/', optionalAuth, (req: Request, res: Response) => {
+router.get('/', requirePermission('media:view_library'), (req: Request, res: Response) => {
   try {
-    const subfolder = (req.query.folder || '').toString().replace(/[^a-zA-Z0-9_\-\/]/g, '');
-    const targetDir = subfolder ? path.join(UPLOADS_DIR, subfolder) : UPLOADS_DIR;
+    const { dirPath, relativeFolder } = resolveTenantUploadTarget(req);
 
-    if (!fs.existsSync(targetDir)) {
-      res.json({ success: true, files: [] });
+    if (!fs.existsSync(dirPath)) {
+      res.json({ success: true, total: 0, files: [] });
       return;
     }
 
-    const items = fs.readdirSync(targetDir, { withFileTypes: true });
+    const items = fs.readdirSync(dirPath, { withFileTypes: true });
     const files = items
       .filter(item => item.isFile() && !item.name.startsWith('.'))
       .map(item => {
-        const filePath = path.join(targetDir, item.name);
+        const filePath = path.join(dirPath, item.name);
         const stats = fs.statSync(filePath);
-        const relativeUrl = subfolder ? `/uploads/${subfolder}/${item.name}` : `/uploads/${item.name}`;
+        const relativeUrl = `/uploads/${relativeFolder}/${item.name}`;
         return {
           filename: item.name,
           url: relativeUrl,
@@ -181,9 +216,9 @@ router.get('/', optionalAuth, (req: Request, res: Response) => {
 
 /**
  * DELETE /api/v1/upload/:filename
- * Removes a file from the bucket
+ * Removes a file scoped to the authenticated tenant's folder
  */
-router.delete('/:filename', optionalAuth, (req: Request, res: Response): void => {
+router.delete('/:filename', requirePermission('media:delete'), (req: Request, res: Response): void => {
   try {
     const rawParam = req.params.filename;
     const paramFilename = Array.isArray(rawParam) ? rawParam[0] : rawParam;
@@ -191,9 +226,15 @@ router.delete('/:filename', optionalAuth, (req: Request, res: Response): void =>
       res.status(400).json({ success: false, message: 'Filename parameter is required.' });
       return;
     }
+
     const filename = path.basename(paramFilename);
-    const subfolder = (req.query.folder || '').toString().replace(/[^a-zA-Z0-9_\-\/]/g, '');
-    const targetFile = subfolder ? path.join(UPLOADS_DIR, subfolder, filename) : path.join(UPLOADS_DIR, filename);
+    const { dirPath } = resolveTenantUploadTarget(req);
+    const targetFile = path.resolve(dirPath, filename);
+
+    if (!targetFile.startsWith(dirPath + path.sep)) {
+      res.status(400).json({ success: false, message: 'Invalid file path.' });
+      return;
+    }
 
     if (fs.existsSync(targetFile)) {
       fs.unlinkSync(targetFile);

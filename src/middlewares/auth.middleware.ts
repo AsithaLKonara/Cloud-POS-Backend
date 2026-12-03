@@ -61,13 +61,16 @@ export function authenticateJWT(req: AuthRequest, res: Response, next: NextFunct
     let finalPayload = payload;
     const isAdmin = payload.roles?.some(r => r === 'ADMIN' || r === 'SUPER_ADMIN') || false;
 
-    // Admin Session Rotation every 15 minutes
+    // Admin Session Rotation every 15 minutes (preserve tenant & branch claims)
     if (isAdmin && payload.iat && (Date.now() / 1000) - payload.iat > 15 * 60) {
       const newAccessToken = generateAccessToken({
         userId: payload.userId,
         email: payload.email,
         roles: payload.roles,
         permissions: payload.permissions,
+        tenantId: payload.tenantId ?? null,
+        tenantSlug: payload.tenantSlug ?? null,
+        branchId: payload.branchId ?? null,
         fingerprint: currentFingerprint
       });
       res.cookie("laural_access_token", newAccessToken, {
@@ -113,6 +116,96 @@ export function optionalAuth(req: AuthRequest, res: Response, next: NextFunction
   runWithContext(req.user, next);
 }
 
+const EXCLUSIVE_PLATFORM_ROLES = new Set([
+  "SUPER_PLATFORM_ADMIN",
+  "PLATFORM_ADMIN",
+]);
+
+const LEGACY_SUPERADMIN_ROLES = new Set([
+  "SUPER_ADMIN",
+  "SUPER ADMIN",
+]);
+
+/**
+ * True only for genuine platform-level SaaS operators (never single-tenant ADMINs or impersonated tokens).
+ */
+export function isPlatformOperator(user?: JWTPayload | null): boolean {
+  if (!user || (user as any).isImpersonated) return false;
+  const userRoles = user.roles || [];
+  if (
+    userRoles.some((r) =>
+      EXCLUSIVE_PLATFORM_ROLES.has(r.toUpperCase().replace(/\s+/g, "_"))
+    )
+  ) {
+    return true;
+  }
+  return (
+    !user.tenantId &&
+    userRoles.some((r) => LEGACY_SUPERADMIN_ROLES.has(r.toUpperCase()))
+  );
+}
+
+function checkAdminIpWhitelist(req: AuthRequest, res: Response): boolean {
+  const adminIps = process.env.ADMIN_ALLOWED_IPS;
+  if (!adminIps) return true;
+  const forwarded = req.headers['x-forwarded-for'] as string | undefined;
+  const ip = (forwarded ? forwarded.split(',')[0]?.trim() : undefined) || req.socket?.remoteAddress || 'unknown';
+  const allowedIps = adminIps.split(',').map(i => i.trim());
+  if (!allowedIps.includes(ip) && !allowedIps.includes('*')) {
+    res.status(403).json({ success: false, message: "Access Denied: IP address not whitelisted for admin actions." });
+    return false;
+  }
+  return true;
+}
+
+export function requirePlatformAdmin(req: AuthRequest, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Unauthorized" });
+    return;
+  }
+  if (!checkAdminIpWhitelist(req, res)) return;
+  if (!isPlatformOperator(req.user)) {
+    res.status(403).json({
+      success: false,
+      message: "Access Denied: Platform SuperAdmin privileges required.",
+    });
+    return;
+  }
+  next();
+}
+
+export function requireTenantAccess(paramKey: string = "tenantId") {
+  return (req: AuthRequest, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ success: false, message: "Unauthorized" });
+      return;
+    }
+    if (isPlatformOperator(req.user)) {
+      if (!checkAdminIpWhitelist(req, res)) return;
+      next();
+      return;
+    }
+    const userTenantId = req.user.tenantId;
+    if (!userTenantId) {
+      res.status(403).json({
+        success: false,
+        message: "Access Denied: No tenant workspace associated with this session.",
+      });
+      return;
+    }
+    const rawParam = req.params?.[paramKey];
+    const requestedTenantId = Array.isArray(rawParam) ? rawParam[0] : rawParam;
+    if (requestedTenantId && requestedTenantId !== "current" && requestedTenantId !== userTenantId) {
+      res.status(403).json({
+        success: false,
+        message: "Access Denied: Cross-tenant resource access is forbidden.",
+      });
+      return;
+    }
+    next();
+  };
+}
+
 export function requireRole(...allowedRoles: string[]) {
   return (req: AuthRequest, res: Response, next: NextFunction): void => {
     if (!req.user) {
@@ -121,25 +214,17 @@ export function requireRole(...allowedRoles: string[]) {
     }
 
     const userRoles = req.user.roles || [];
-    const isSuperAdmin = userRoles.some(
-      (r) => r.toUpperCase() === "SUPER_ADMIN" || r.toLowerCase() === "super admin"
-    );
-    const isAdmin = isSuperAdmin || userRoles.some(r => r.toUpperCase() === "ADMIN");
+    const platformOp = isPlatformOperator(req.user);
+    const isAdmin = platformOp || userRoles.some(r => {
+      const upper = r.toUpperCase();
+      return upper === "ADMIN" || upper === "SUPER_ADMIN" || upper === "SUPER ADMIN";
+    });
 
-    if (isAdmin) {
-      const adminIps = process.env.ADMIN_ALLOWED_IPS;
-      if (adminIps) {
-        const forwarded = req.headers['x-forwarded-for'] as string | undefined;
-        const ip = (forwarded ? forwarded.split(',')[0]?.trim() : undefined) || req.socket?.remoteAddress || 'unknown';
-        const allowedIps = adminIps.split(',').map(i => i.trim());
-        if (!allowedIps.includes(ip) && !allowedIps.includes('*')) {
-          res.status(403).json({ success: false, message: "Access Denied: IP address not whitelisted for admin actions." });
-          return;
-        }
-      }
+    if (isAdmin && !checkAdminIpWhitelist(req, res)) {
+      return;
     }
 
-    if (isSuperAdmin || isAdmin) {
+    if (platformOp) {
       next();
       return;
     }
@@ -168,25 +253,17 @@ export function requirePermission(...requiredPermissions: string[]) {
     }
 
     const userRoles = req.user.roles || [];
-    const isSuperAdmin = userRoles.some(
-      (r) => r.toUpperCase() === "SUPER_ADMIN" || r.toLowerCase() === "super admin"
-    );
-    const isAdmin = isSuperAdmin || userRoles.some(r => r.toUpperCase() === "ADMIN");
+    const platformOp = isPlatformOperator(req.user);
+    const isTenantAdmin = userRoles.some(r => {
+      const upper = r.toUpperCase();
+      return upper === "ADMIN" || upper === "SUPER_ADMIN" || upper === "SUPER ADMIN";
+    });
 
-    if (isAdmin) {
-      const adminIps = process.env.ADMIN_ALLOWED_IPS;
-      if (adminIps) {
-        const forwarded = req.headers['x-forwarded-for'] as string | undefined;
-        const ip = (forwarded ? forwarded.split(',')[0]?.trim() : undefined) || req.socket?.remoteAddress || 'unknown';
-        const allowedIps = adminIps.split(',').map(i => i.trim());
-        if (!allowedIps.includes(ip) && !allowedIps.includes('*')) {
-          res.status(403).json({ success: false, message: "Access Denied: IP address not whitelisted for admin actions." });
-          return;
-        }
-      }
+    if ((platformOp || isTenantAdmin) && !checkAdminIpWhitelist(req, res)) {
+      return;
     }
 
-    if (isSuperAdmin || isAdmin) {
+    if (platformOp || isTenantAdmin) {
       next();
       return;
     }

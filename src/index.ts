@@ -158,7 +158,14 @@ const UPLOADS_PATH = path.join(process.cwd(), 'uploads');
 if (!fs.existsSync(UPLOADS_PATH)) {
   fs.mkdirSync(UPLOADS_PATH, { recursive: true });
 }
-app.use('/uploads', express.static(UPLOADS_PATH, { maxAge: '30d' }));
+app.use('/uploads', express.static(UPLOADS_PATH, {
+  maxAge: '30d',
+  dotfiles: 'deny',
+  setHeaders: (res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none';");
+  },
+}));
 
 // Apply CSRF Protection to all routes
 app.use(csrfMiddleware);

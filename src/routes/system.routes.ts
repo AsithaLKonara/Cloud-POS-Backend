@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { SystemController } from "../controllers/system.controller";
-import { authenticateJWT, requireRole } from "../middlewares/auth.middleware";
+import { authenticateJWT, requirePlatformAdmin } from "../middlewares/auth.middleware";
 
 const router = Router();
 
@@ -11,7 +11,7 @@ router.get("/health", SystemController.getHealth);
 router.get(
   "/telemetry",
   authenticateJWT,
-  requireRole("Super Admin", "SUPER_ADMIN", "Admin", "ADMIN"),
+  requirePlatformAdmin,
   SystemController.getTelemetry
 );
 
@@ -19,7 +19,7 @@ router.get(
 router.get(
   "/errors",
   authenticateJWT,
-  requireRole("Super Admin", "SUPER_ADMIN", "Admin", "ADMIN"),
+  requirePlatformAdmin,
   SystemController.getErrorLogs
 );
 
@@ -27,7 +27,7 @@ router.get(
 router.post(
   "/backup",
   authenticateJWT,
-  requireRole("Super Admin", "SUPER_ADMIN"),
+  requirePlatformAdmin,
   SystemController.triggerBackup
 );
 

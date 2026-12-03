@@ -1,14 +1,11 @@
 import { Router } from 'express';
 import { SupportTicketController } from '../controllers/support-ticket.controller';
-import { authenticateJWT, requireRole } from '../middlewares/auth.middleware';
+import { authenticateJWT, requirePlatformAdmin } from '../middlewares/auth.middleware';
 
 const router = Router();
 
-// Guard all superadmin helpdesk routes with JWT authentication and SuperAdmin role authorization
-router.use(
-  authenticateJWT,
-  requireRole('Super Admin', 'SUPER_ADMIN', 'PLATFORM_ADMIN', 'SUPER_PLATFORM_ADMIN')
-);
+// Guard all superadmin helpdesk routes strictly with Platform SuperAdmin verification
+router.use(authenticateJWT, requirePlatformAdmin);
 
 // Helpdesk Metrics & KPIs
 router.get('/metrics', SupportTicketController.getHelpdeskMetrics);
