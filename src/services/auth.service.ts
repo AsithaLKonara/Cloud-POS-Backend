@@ -8,6 +8,8 @@ import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from ".
 import { AppError } from "../middlewares/errorHandler";
 import { validatePasswordStrength } from "../utils/password.util";
 import { loyaltyService } from "./loyalty.service";
+import { EmailService } from "./email.service";
+import { NotificationService } from "./notification.service";
 
 export interface RegisterInput {
   email: string;
@@ -281,32 +283,38 @@ export class AuthService {
     };
   }
 
+  private static hashResetOtp(resetToken: string, otp: string): string {
+    return crypto.createHash("sha256").update(`${resetToken}:${otp.trim()}`).digest("hex");
+  }
+
   /**
-   * Forgot Password - generate reset token & OTP with 15m expiration
+   * Forgot Password - generate reset token & OTP with 15m expiration.
+   * Never returns secrets in API output or prevents user enumeration.
    */
   static async forgotPassword(emailInput: string) {
     const email = emailInput.trim().toLowerCase();
+    const genericResponse = {
+      success: true,
+      message: "If an account exists with this email, a 6-digit verification code has been sent.",
+      expiresIn: 900,
+    };
+
     const user = await prisma.user.findUnique({ where: { email } });
 
-    if (!user) {
-      return {
-        success: true,
-        message: "If an account exists with this email, password reset instructions have been sent.",
-      };
+    if (!user || user.status === "SUSPENDED") {
+      return genericResponse;
     }
 
-    if (user.status === "SUSPENDED") {
-      throw new AppError("This account is suspended. Please contact platform support.", 403);
-    }
-
-    // Generate 6-digit verification code & 32-byte hex token
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically secure 6-digit verification code & 32-byte hex token
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const resetToken = crypto.randomBytes(32).toString("hex");
+    const otpHash = AuthService.hashResetOtp(resetToken, otp);
 
     const payload = JSON.stringify({
       userId: user.id,
       email: user.email,
-      otp,
+      otpHash,
+      attempts: 0,
       createdAt: new Date().toISOString(),
     });
 
@@ -315,22 +323,38 @@ export class AuthService {
       await redisClient.setex(`auth:pwd-reset-otp:${email}`, 900, resetToken);
     } catch (err) {
       logger.error("Failed to store password reset token in Redis", { error: err });
+      throw new AppError("Password reset service is temporarily unavailable. Please try again shortly.", 503);
     }
 
-    logger.info(`[AuthService] Password reset token generated for [${email}] OTP: [${otp}]`);
+    try {
+      await EmailService.sendPasswordResetOtp({
+        to: user.email,
+        name: user.name,
+        otp,
+        expiresMinutes: 15,
+      });
+    } catch (err) {
+      logger.error("[AuthService] Failed to dispatch password reset email", { email: user.email, error: err });
+    }
 
-    return {
-      success: true,
-      message: "Password reset instructions dispatched.",
-      email: user.email,
-      resetToken,
-      otp,
-      expiresIn: 900,
-    };
+    if (user.phone && process.env.SEND_LK_API_KEY) {
+      try {
+        await NotificationService.sendBulkSms(
+          [user.phone],
+          `Your XONIT password reset code is: ${otp}. Valid for 15 minutes.`
+        );
+      } catch (err) {
+        logger.warn("[AuthService] Optional SMS dispatch failed for password reset", { error: err });
+      }
+    }
+
+    logger.info(`[AuthService] Password reset verification dispatched for [${email}]`);
+
+    return genericResponse;
   }
 
   /**
-   * Reset Password with OTP verification
+   * Reset Password with mandatory 6-digit OTP verification and attempt lockout
    */
   static async resetPassword(input: {
     email?: string;
@@ -347,7 +371,12 @@ export class AuthService {
       throw new AppError(validation.message || "Password does not meet complexity requirements", 400);
     }
 
-    // If resetToken not provided but email + OTP provided, look up resetToken
+    const normalizedOtp = otp?.trim() || "";
+    if (!/^\d{6}$/.test(normalizedOtp)) {
+      throw new AppError("A valid 6-digit verification code is required.", 400);
+    }
+
+    // If resetToken not provided but email provided, look up active resetToken
     if (!resetToken && email) {
       try {
         const storedToken = await redisClient.get(`auth:pwd-reset-otp:${email}`);
@@ -361,9 +390,10 @@ export class AuthService {
       throw new AppError("Invalid or expired password reset request. Please request a new code.", 400);
     }
 
+    const tokenKey = `auth:pwd-reset:${resetToken}`;
     let rawPayload: string | null = null;
     try {
-      rawPayload = await redisClient.get(`auth:pwd-reset:${resetToken}`);
+      rawPayload = await redisClient.get(tokenKey);
     } catch (err) {
       logger.error("Redis error fetching reset token", { error: err });
     }
@@ -374,9 +404,55 @@ export class AuthService {
 
     const tokenData = JSON.parse(rawPayload);
 
-    // If OTP was provided, verify it matches
-    if (otp && tokenData.otp && tokenData.otp !== otp.trim()) {
-      throw new AppError("Invalid 6-digit verification code. Please check and try again.", 400);
+    if (email && tokenData.email && tokenData.email !== email) {
+      throw new AppError("Verification code does not match the provided email address.", 400);
+    }
+
+    const MAX_OTP_ATTEMPTS = 5;
+    const currentAttempts = typeof tokenData.attempts === "number" ? tokenData.attempts : 0;
+    if (currentAttempts >= MAX_OTP_ATTEMPTS) {
+      await redisClient.del(tokenKey).catch(() => {});
+      if (tokenData.email) {
+        await redisClient.del(`auth:pwd-reset-otp:${tokenData.email}`).catch(() => {});
+      }
+      throw new AppError("Too many invalid verification attempts. Please request a new code.", 429);
+    }
+
+    // Constant-time comparison against hashed OTP
+    const candidateHex = AuthService.hashResetOtp(resetToken, normalizedOtp);
+    const storedHex = String(tokenData.otpHash || "");
+    const candidateBuf = Buffer.from(candidateHex, "hex");
+    const storedBuf = Buffer.from(storedHex, "hex");
+    const isOtpValid =
+      storedBuf.length > 0 &&
+      candidateBuf.length === storedBuf.length &&
+      crypto.timingSafeEqual(candidateBuf, storedBuf);
+
+    if (!isOtpValid) {
+      const nextAttempts = currentAttempts + 1;
+      if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+        await redisClient.del(tokenKey).catch(() => {});
+        if (tokenData.email) {
+          await redisClient.del(`auth:pwd-reset-otp:${tokenData.email}`).catch(() => {});
+        }
+        throw new AppError("Too many invalid verification attempts. Please request a new code.", 429);
+      }
+
+      try {
+        const remainingTtl = typeof redisClient.ttl === "function" ? await redisClient.ttl(tokenKey) : 900;
+        await redisClient.setex(
+          tokenKey,
+          remainingTtl > 0 ? remainingTtl : 900,
+          JSON.stringify({ ...tokenData, attempts: nextAttempts })
+        );
+      } catch (err) {
+        logger.warn("Failed to increment failed OTP attempts in Redis", { error: err });
+      }
+
+      throw new AppError(
+        `Invalid 6-digit verification code. ${MAX_OTP_ATTEMPTS - nextAttempts} attempt(s) remaining.`,
+        400
+      );
     }
 
     // Hash new password

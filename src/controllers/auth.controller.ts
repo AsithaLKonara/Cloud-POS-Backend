@@ -248,7 +248,9 @@ export class AuthController {
       res.status(200).json({
         success: true,
         message: result.message,
-        data: result,
+        data: {
+          expiresIn: result.expiresIn,
+        },
       });
     } catch (error) {
       next(error);
