@@ -1,21 +1,23 @@
-import { exec, spawn } from "child_process";
+import { execFile, spawn } from "child_process";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import util from "util";
 import { logger } from "../utils/logger";
+import { sanitizePostgresUrlForCli } from "../utils/pg-url.util";
 
-const execPromise = util.promisify(exec);
+const execFilePromise = util.promisify(execFile);
 
 /**
  * Runs GPG symmetric encryption using a pipe for the passphrase.
- * This avoids exposing the passphrase in the process list (ps aux would show it otherwise).
+ * This avoids exposing the passphrase in the process list.
  */
 function gpgEncrypt(passphrase: string, inputPath: string, outputPath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const gpg = spawn('gpg', [
       '--batch',
       '--yes',
-      '--passphrase-fd', '0',     // read passphrase from stdin
+      '--passphrase-fd', '0',
       '--symmetric',
       '--cipher-algo', 'AES256',
       '--output', outputPath,
@@ -53,18 +55,19 @@ async function sendSlackAlert(message: string) {
 export const dbBackupService = {
   async runEncryptedBackup(): Promise<void> {
     logger.info("[DBBackup] Starting encrypted database backup...");
-    
-    const dbUrl = process.env.DATABASE_URL;
+
+    const dbUrlRaw = process.env.DATABASE_URL;
     const gpgKey = process.env.BACKUP_ENCRYPTION_KEY;
-    const bucketName = process.env.AWS_S3_BUCKET_NAME;
-    
-    if (!dbUrl || !gpgKey || !bucketName) {
-      const msg = "[DBBackup] Missing required environment variables: DATABASE_URL, BACKUP_ENCRYPTION_KEY, AWS_S3_BUCKET_NAME";
+    const s3Uri = process.env.BACKUP_S3_URI || (process.env.AWS_S3_BUCKET_NAME ? `s3://${process.env.AWS_S3_BUCKET_NAME}/db-backups` : '');
+
+    if (!dbUrlRaw || !gpgKey) {
+      const msg = "[DBBackup] Missing required environment variables: DATABASE_URL and/or BACKUP_ENCRYPTION_KEY";
       logger.error(msg);
       await sendSlackAlert(`🔴 *DB Backup FAILED* — ${msg}`);
       return;
     }
 
+    const cleanDbUrl = sanitizePostgresUrlForCli(dbUrlRaw);
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const backupFileName = `db-backup-${timestamp}.sql`;
     const encryptedFileName = `${backupFileName}.gpg`;
@@ -72,32 +75,45 @@ export const dbBackupService = {
     const encryptedFilePath = path.join("/tmp", encryptedFileName);
 
     try {
-      // 1. pg_dump — dumps to plaintext SQL
       logger.info(`[DBBackup] Running pg_dump to ${backupFilePath}`);
-      await execPromise(`pg_dump "${dbUrl}" > ${backupFilePath}`);
-      
-      // Verify dump file was created and is non-empty
+      await execFilePromise(
+        'pg_dump',
+        [cleanDbUrl, '--clean', '--if-exists', '--no-owner', '--no-privileges', '-f', backupFilePath],
+        { maxBuffer: 50 * 1024 * 1024 }
+      );
+
       const stats = fs.statSync(backupFilePath);
-      if (stats.size === 0) {
-        throw new Error("pg_dump produced an empty file — aborting backup.");
+      if (stats.size < 512) {
+        throw new Error(`pg_dump produced an unexpectedly tiny file (${stats.size} bytes) — aborting backup.`);
       }
       logger.info(`[DBBackup] pg_dump complete: ${stats.size} bytes`);
 
-      // 2. GPG symmetric encryption (AES-256, passphrase via stdin to avoid CLI exposure)
-      logger.info(`[DBBackup] Encrypting backup...`);
+      logger.info(`[DBBackup] Encrypting backup with AES-256 GPG...`);
       await gpgEncrypt(gpgKey, backupFilePath, encryptedFilePath);
-      logger.info(`[DBBackup] Encryption complete: ${encryptedFilePath}`);
 
-      // 3. Move to local storage directory instead of S3
-      logger.info(`[DBBackup] Storing backup locally`);
-      const backupDir = path.resolve(process.cwd(), process.env.STORAGE_PATH || 'uploads', 'backups');
+      const backupDir = fs.existsSync('/var/backups/xonit')
+        ? '/var/backups/xonit'
+        : path.resolve(process.cwd(), process.env.STORAGE_PATH || 'uploads', 'backups');
       if (!fs.existsSync(backupDir)) {
         fs.mkdirSync(backupDir, { recursive: true });
       }
+
       const destPath = path.join(backupDir, encryptedFileName);
       fs.copyFileSync(encryptedFilePath, destPath);
-      
-      const successMsg = `✅ *DB Backup Success* — \`${encryptedFileName}\` saved locally at ${new Date().toUTCString()}`;
+      const sha = crypto.createHash('sha256').update(fs.readFileSync(destPath)).digest('hex');
+      fs.writeFileSync(`${destPath}.sha256`, `${sha}\n`);
+
+      let remoteStatus = 'local-only (set BACKUP_S3_URI for off-site sync)';
+      if (s3Uri) {
+        try {
+          await execFilePromise('aws', ['s3', 'cp', destPath, `${s3Uri.replace(/\/+$/, '')}/${encryptedFileName}`, '--only-show-errors']);
+          remoteStatus = `replicated to ${s3Uri}`;
+        } catch (s3Err: any) {
+          logger.warn(`[DBBackup] Off-site upload skipped/failed: ${s3Err?.message}`);
+        }
+      }
+
+      const successMsg = `✅ *DB Backup Success* — \`${encryptedFileName}\` (${stats.size}B raw, sha256=${sha.slice(0, 12)}, ${remoteStatus})`;
       logger.info(`[DBBackup] ${successMsg}`);
       await sendSlackAlert(successMsg);
     } catch (error: any) {
@@ -105,7 +121,6 @@ export const dbBackupService = {
       logger.error("[DBBackup] Backup process failed:", error);
       await sendSlackAlert(errMsg);
     } finally {
-      // Always clean up plaintext and encrypted temp files
       try { if (fs.existsSync(backupFilePath)) fs.unlinkSync(backupFilePath); } catch { /* noop */ }
       try { if (fs.existsSync(encryptedFilePath)) fs.unlinkSync(encryptedFilePath); } catch { /* noop */ }
     }

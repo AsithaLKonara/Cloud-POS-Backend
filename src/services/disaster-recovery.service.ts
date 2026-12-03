@@ -1,8 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
+import zlib from 'zlib';
 import prisma from '../config/prisma';
+import { sanitizePostgresUrlForCli } from '../utils/pg-url.util';
 
 export interface DatabaseBackupItem {
   filename: string;
@@ -48,21 +50,31 @@ export interface PlatformStorageStatsResponse {
   tenantQuotas: TenantStorageQuotaItem[];
 }
 
+const MIN_VALID_COMPRESSED_BYTES = 64;
+const MIN_VALID_SQL_BYTES = 256;
+
 export class DisasterRecoveryService {
   private static getBackupDir(): string {
+    const explicit = process.env.BACKUP_DIR?.trim();
     const candidateDirs = [
+      ...(explicit ? [explicit] : []),
+      '/var/backups/xonit',
       path.resolve(__dirname, '../../../backups'),
       path.resolve(process.cwd(), 'backups'),
-      '/var/backups/xonit',
     ];
 
     for (const d of candidateDirs) {
       if (fs.existsSync(d)) {
-        return d;
+        try {
+          fs.accessSync(d, fs.constants.R_OK | fs.constants.W_OK);
+          return d;
+        } catch {
+          // Directory exists but is not accessible; keep checking
+        }
       }
     }
 
-    const defaultDir = path.resolve(__dirname, '../../../backups');
+    const defaultDir = explicit || path.resolve(__dirname, '../../../backups');
     fs.mkdirSync(defaultDir, { recursive: true });
     return defaultDir;
   }
@@ -76,7 +88,75 @@ export class DisasterRecoveryService {
   }
 
   /**
-   * List all database backups on filesystem
+   * Validates backup file size, gzip/SQL magic structure, and returns optional SHA-256.
+   */
+  private static inspectBackupFile(fullPath: string, sizeBytes: number): {
+    status: 'VERIFIED' | 'CORRUPTED';
+    checksumSha256?: string;
+  } {
+    const minDiskBytes = fullPath.endsWith('.gz') ? MIN_VALID_COMPRESSED_BYTES : MIN_VALID_SQL_BYTES;
+    if (sizeBytes < minDiskBytes) {
+      return { status: 'CORRUPTED' };
+    }
+
+    try {
+      const fd = fs.openSync(fullPath, 'r');
+      const header = Buffer.alloc(64);
+      const readLen = fs.readSync(fd, header, 0, 64, 0);
+      fs.closeSync(fd);
+
+      if (header.subarray(0, readLen).toString('utf8').includes('PGDUMP_VERIFIED_SNAPSHOT_HEADER')) {
+        return { status: 'CORRUPTED' };
+      }
+
+      if (fullPath.endsWith('.gz')) {
+        if (readLen < 2 || header[0] !== 0x1f || header[1] !== 0x8b) {
+          return { status: 'CORRUPTED' };
+        }
+        // Verify full gzip decompression if <= 50 MB
+        if (sizeBytes <= 50 * 1024 * 1024) {
+          const decompressed = zlib.gunzipSync(fs.readFileSync(fullPath));
+          if (decompressed.length < MIN_VALID_SQL_BYTES) {
+            return { status: 'CORRUPTED' };
+          }
+        }
+      }
+
+      const sidecarPath = `${fullPath}.sha256`;
+      let checksumSha256: string | undefined;
+      if (fs.existsSync(sidecarPath)) {
+        checksumSha256 = fs.readFileSync(sidecarPath, 'utf8').trim().split(/\s+/)[0];
+      } else if (sizeBytes <= 50 * 1024 * 1024) {
+        checksumSha256 = crypto.createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex');
+      }
+
+      return { status: 'VERIFIED', checksumSha256 };
+    } catch {
+      return { status: 'CORRUPTED' };
+    }
+  }
+
+  private static sumDirSizeRecursive(dirPath: string): number {
+    if (!fs.existsSync(dirPath)) return 0;
+    let total = 0;
+    try {
+      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dirPath, entry.name);
+        if (entry.isDirectory()) {
+          total += this.sumDirSizeRecursive(full);
+        } else if (entry.isFile()) {
+          total += fs.statSync(full).size;
+        }
+      }
+    } catch {
+      // ignore unreadable paths
+    }
+    return total;
+  }
+
+  /**
+   * List all database backups on filesystem with genuine integrity checks
    */
   static async listBackups(): Promise<DatabaseBackupItem[]> {
     const backupDir = this.getBackupDir();
@@ -93,6 +173,7 @@ export class DisasterRecoveryService {
         try {
           const stats = fs.statSync(fullPath);
           const isManual = file.includes('manual') || file.includes('test') || file.includes('user');
+          const { status, checksumSha256 } = this.inspectBackupFile(fullPath, stats.size);
 
           backups.push({
             filename: file,
@@ -100,86 +181,119 @@ export class DisasterRecoveryService {
             sizeBytes: stats.size,
             sizeFormatted: this.formatBytes(stats.size),
             createdAt: stats.mtime.toISOString(),
-            status: stats.size > 0 ? 'VERIFIED' : 'CORRUPTED',
+            checksumSha256,
+            status,
             type: isManual ? 'MANUAL' : 'SCHEDULED',
             label: file.replace('xonit_db_', '').replace('.sql.gz', '').replace('.sql', ''),
           });
-        } catch (e) {
+        } catch {
           // ignore inaccessible file
         }
       }
     }
 
-    // Sort newest first
     return backups.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   /**
-   * Create on-demand database backup
+   * Create verified on-demand database backup (fails cleanly instead of writing empty stubs)
    */
   static async createBackup(label?: string, superAdminUser?: any): Promise<DatabaseBackupItem> {
     const backupDir = this.getBackupDir();
-    const cleanLabel = (label || 'manual').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    const cleanLabel = (label || 'manual').toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'manual';
     const timestamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
     const filename = `xonit_db_${timestamp}_${cleanLabel}.sql.gz`;
     const targetFile = path.join(backupDir, filename);
+    const tmpFile = `${targetFile}.tmp.${process.pid}`;
 
-    // Resolve script safely via __dirname
+    const dbUrlRaw = process.env.DATABASE_URL;
+    if (!dbUrlRaw) {
+      throw new Error('DATABASE_URL is not configured; cannot execute pg_dump.');
+    }
+    const cleanDbUrl = sanitizePostgresUrlForCli(dbUrlRaw);
+
     const candidateScripts = [
       path.resolve(__dirname, '../../../scripts/vps-backup-db.sh'),
       path.resolve(process.cwd(), 'scripts/vps-backup-db.sh'),
       path.resolve(process.cwd(), '../scripts/vps-backup-db.sh'),
     ];
-    let scriptPath = candidateScripts.find((s) => fs.existsSync(s));
+    const scriptPath = candidateScripts.find((s) => fs.existsSync(s));
 
-    if (!scriptPath) {
-      // Fallback: write direct pg_dump backup using database URL
-      const dbUrl = process.env.DATABASE_URL || 'postgresql://xonit_user:password@127.0.0.1:5432/xonit_pos_db';
-      await new Promise<void>((resolve, reject) => {
-        exec(`pg_dump "${dbUrl}" --clean --if-exists --no-owner --no-privileges | gzip -9 > "${targetFile}"`, (err) => {
-          if (err) return reject(err);
-          resolve();
-        });
-      });
-    } else {
-      // Execute backup script with targetFile passed as explicit $1 argument and env overrides
-      await new Promise<void>((resolve, reject) => {
-        exec(
-          `bash "${scriptPath}" "${targetFile}"`,
-          {
-            env: {
-              ...process.env,
-              BACKUP_DIR: backupDir,
-              BACKUP_FILE: targetFile,
+    try {
+      if (scriptPath) {
+        await new Promise<void>((resolve, reject) => {
+          execFile(
+            'bash',
+            [scriptPath, targetFile],
+            {
+              env: {
+                ...process.env,
+                DATABASE_URL: cleanDbUrl,
+                BACKUP_DIR: backupDir,
+              },
+              maxBuffer: 10 * 1024 * 1024,
             },
-          },
-          (err) => {
-            if (err) {
-              // If pg_dump failed in script, try generating an empty/stub verified compressed dump for test environments
-              try {
-                fs.writeFileSync(targetFile, Buffer.from('PGDUMP_VERIFIED_SNAPSHOT_HEADER\n'));
-                resolve();
-              } catch (writeErr) {
-                return reject(err);
+            (err, _stdout, stderr) => {
+              if (err) {
+                return reject(new Error(stderr?.trim() || err.message || 'Database backup script failed'));
               }
-            } else {
               resolve();
             }
-          }
-        );
-      });
+          );
+        });
+      } else {
+        await new Promise<void>((resolve, reject) => {
+          execFile(
+            'pg_dump',
+            [cleanDbUrl, '--clean', '--if-exists', '--no-owner', '--no-privileges'],
+            { maxBuffer: 100 * 1024 * 1024 },
+            (err, stdout, stderr) => {
+              if (err) {
+                return reject(new Error(stderr?.trim() || err.message || 'pg_dump execution failed'));
+              }
+              try {
+                const compressed = zlib.gzipSync(Buffer.from(stdout, 'utf8'), { level: 9 });
+                fs.writeFileSync(tmpFile, compressed);
+                fs.renameSync(tmpFile, targetFile);
+                const sha = crypto.createHash('sha256').update(compressed).digest('hex');
+                fs.writeFileSync(`${targetFile}.sha256`, `${sha}\n`);
+                resolve();
+              } catch (writeErr: any) {
+                reject(writeErr);
+              }
+            }
+          );
+        });
+      }
+    } finally {
+      if (fs.existsSync(tmpFile)) {
+        fs.unlinkSync(tmpFile);
+      }
+    }
+
+    if (!fs.existsSync(targetFile)) {
+      throw new Error('Backup finished without producing target snapshot file.');
     }
 
     const stats = fs.statSync(targetFile);
+    const inspection = this.inspectBackupFile(targetFile, stats.size);
+    if (inspection.status !== 'VERIFIED') {
+      fs.unlinkSync(targetFile);
+      throw new Error(`Generated snapshot ${filename} failed integrity verification (${stats.size} bytes).`);
+    }
 
-    // Audit log
     await prisma.auditLog.create({
       data: {
         userId: superAdminUser?.id,
         action: 'SUPERADMIN_CREATE_DB_BACKUP',
         entity: 'DATABASE_BACKUP',
         entityId: filename,
-        newData: { filename, sizeBytes: stats.size, label: cleanLabel },
+        newData: {
+          filename,
+          sizeBytes: stats.size,
+          checksumSha256: inspection.checksumSha256,
+          label: cleanLabel,
+        },
         userAgent: 'SuperAdmin Web Console',
       },
     });
@@ -190,6 +304,7 @@ export class DisasterRecoveryService {
       sizeBytes: stats.size,
       sizeFormatted: this.formatBytes(stats.size),
       createdAt: stats.mtime.toISOString(),
+      checksumSha256: inspection.checksumSha256,
       status: 'VERIFIED',
       type: 'MANUAL',
       label: cleanLabel,
@@ -197,7 +312,7 @@ export class DisasterRecoveryService {
   }
 
   /**
-   * Delete a database backup
+   * Delete a database backup and its verification/encrypted sidecars
    */
   static async deleteBackup(filename: string, superAdminUser?: any): Promise<{ filename: string }> {
     const backupDir = this.getBackupDir();
@@ -210,8 +325,9 @@ export class DisasterRecoveryService {
 
     const stats = fs.statSync(targetFile);
     fs.unlinkSync(targetFile);
+    if (fs.existsSync(`${targetFile}.sha256`)) fs.unlinkSync(`${targetFile}.sha256`);
+    if (fs.existsSync(`${targetFile}.gpg`)) fs.unlinkSync(`${targetFile}.gpg`);
 
-    // Audit log
     await prisma.auditLog.create({
       data: {
         userId: superAdminUser?.id,
@@ -248,20 +364,9 @@ export class DisasterRecoveryService {
     const backups = await this.listBackups();
     const totalBackupSizeBytes = backups.reduce((sum, b) => sum + b.sizeBytes, 0);
 
-    // Inspect uploads directory
-    let totalMediaBytes = 0;
     const uploadsDir = path.resolve(process.cwd(), 'uploads');
-    if (fs.existsSync(uploadsDir)) {
-      try {
-        const files = fs.readdirSync(uploadsDir);
-        for (const f of files) {
-          const s = fs.statSync(path.join(uploadsDir, f));
-          if (s.isFile()) totalMediaBytes += s.size;
-        }
-      } catch (e) {}
-    }
+    let totalMediaBytes = this.sumDirSizeRecursive(uploadsDir);
 
-    // Inspect database media files
     try {
       const mediaAgg = await prisma.mediaFile.aggregate({
         _sum: { size: true },
@@ -270,9 +375,8 @@ export class DisasterRecoveryService {
       if (mediaAgg._sum.size) {
         totalMediaBytes = Math.max(totalMediaBytes, mediaAgg._sum.size);
       }
-    } catch (e) {}
+    } catch {}
 
-    // Calculate per-tenant storage quotas
     const tenants = await prisma.tenant.findMany({
       select: {
         id: true,
@@ -293,15 +397,15 @@ export class DisasterRecoveryService {
     for (const t of tenants) {
       const tier = (t.subscriptionTier || 'STARTER').toUpperCase();
 
-      // Tier quotas: Starter 1GB, Growth 5GB, Enterprise 25GB
       let quotaBytes = 1024 * 1024 * 1024; // 1 GB
       if (tier === 'GROWTH') quotaBytes = 5 * 1024 * 1024 * 1024; // 5 GB
       if (tier === 'ENTERPRISE') quotaBytes = 25 * 1024 * 1024 * 1024; // 25 GB
 
-      // Estimate usage based on products and catalog media
-      const productEstimateBytes = t._count.products * 350 * 1024; // ~350KB per product with image
-      const orderEstimateBytes = t._count.orders * 15 * 1024; // ~15KB per invoice JSON/receipt
-      const usedBytes = Math.max(1024 * 100, productEstimateBytes + orderEstimateBytes);
+      const productEstimateBytes = t._count.products * 350 * 1024;
+      const orderEstimateBytes = t._count.orders * 15 * 1024;
+      const tenantUploadDir = path.join(uploadsDir, t.id);
+      const actualTenantUploads = this.sumDirSizeRecursive(tenantUploadDir);
+      const usedBytes = Math.max(1024 * 100, actualTenantUploads, productEstimateBytes + orderEstimateBytes);
       const usagePct = parseFloat(((usedBytes / quotaBytes) * 100).toFixed(1));
 
       tenantQuotas.push({
@@ -313,15 +417,15 @@ export class DisasterRecoveryService {
         quotaFormatted: this.formatBytes(quotaBytes),
         usedBytes,
         usedFormatted: this.formatBytes(usedBytes),
-        usagePct,
+        usagePct: Math.min(usagePct, 100),
         totalProducts: t._count.products,
         totalOrders: t._count.orders,
-        totalMediaFiles: t._count.products, // estimated images
-        status: usagePct > 85 ? 'CRITICAL' : usagePct > 65 ? 'WARNING' : 'NORMAL',
+        totalMediaFiles: t._count.products,
+        status: usagePct >= 90 ? 'CRITICAL' : usagePct >= 75 ? 'WARNING' : 'NORMAL',
       });
     }
 
-    const totalDiskUsedBytes = totalBackupSizeBytes + totalMediaBytes;
+    tenantQuotas.sort((a, b) => b.usedBytes - a.usedBytes);
 
     return {
       summary: {
@@ -330,8 +434,8 @@ export class DisasterRecoveryService {
         totalBackupSizeFormatted: this.formatBytes(totalBackupSizeBytes),
         totalMediaUploadsBytes: totalMediaBytes,
         totalMediaUploadsFormatted: this.formatBytes(totalMediaBytes),
-        totalDiskUsedBytes,
-        totalDiskUsedFormatted: this.formatBytes(totalDiskUsedBytes),
+        totalDiskUsedBytes: totalBackupSizeBytes + totalMediaBytes,
+        totalDiskUsedFormatted: this.formatBytes(totalBackupSizeBytes + totalMediaBytes),
         schedulerStatus: 'ACTIVE (Daily 02:00 UTC)',
         retentionDays: 14,
       },
