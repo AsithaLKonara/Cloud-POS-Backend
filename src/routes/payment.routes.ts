@@ -1,5 +1,17 @@
 import { Router } from 'express';
-import { handleWebhook, getPaymentTransactions, getPaymentKpis, retryPayment, getPaymentMethods, getPaymentStatus, handlePaymentReturn, handlePaymentCancel } from '../controllers/payment.controller';
+import {
+  handleWebhook,
+  getPaymentTransactions,
+  getPaymentTransactionById,
+  processTransactionRefund,
+  getPaymentKpis,
+  retryPayment,
+  getPaymentMethods,
+  getPaymentStatus,
+  handlePaymentReturn,
+  handlePaymentCancel,
+} from '../controllers/payment.controller';
+import { authenticateJWT, requirePermission } from '../middlewares/auth.middleware';
 
 const router = Router();
 
@@ -13,10 +25,12 @@ router.get('/cancel', handlePaymentCancel);
 // Endpoint for retrying a failed payment
 router.post('/retry/:orderNumber', retryPayment);
 
-router.get('/', getPaymentTransactions);
-router.get('', getPaymentTransactions);
-router.get('/transactions', getPaymentTransactions);
-router.get('/kpis', getPaymentKpis);
+router.get('/', authenticateJWT, requirePermission('payments:view_transactions'), getPaymentTransactions);
+router.get('', authenticateJWT, requirePermission('payments:view_transactions'), getPaymentTransactions);
+router.get('/transactions', authenticateJWT, requirePermission('payments:view_transactions'), getPaymentTransactions);
+router.get('/transactions/:id', authenticateJWT, requirePermission('payments:view_transactions'), getPaymentTransactionById);
+router.post('/transactions/:id/refund', authenticateJWT, requirePermission('payments:process_refund'), processTransactionRefund);
+router.get('/kpis', authenticateJWT, requirePermission('payments:view_transactions'), getPaymentKpis);
 router.get('/methods', getPaymentMethods);
 router.get('/status/:orderNumber', getPaymentStatus);
 

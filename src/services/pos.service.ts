@@ -286,7 +286,18 @@ export const posService = {
       _sum: { amount: true }
     });
 
-    const cashTotal = cashTxAgg?._sum?.amount ?? cashOrders?._sum?.total ?? 0;
+    const cashRefundAgg = await prisma.paymentTransaction.aggregate({
+      where: {
+        order: { posSessionId: sessionId },
+        gateway: 'CASH',
+        status: { in: ['Refunded', 'REFUNDED'] }
+      },
+      _sum: { amount: true }
+    });
+
+    const cashRefundAbs = Math.abs(cashRefundAgg?._sum?.amount || 0);
+    const grossCashTotal = cashTxAgg?._sum?.amount ?? cashOrders?._sum?.total ?? 0;
+    const cashTotal = grossCashTotal - cashRefundAbs;
 
     const totalCashIn = (session as any).totalCashIn || 0;
     const totalCashDrop = (session as any).totalCashDrop || 0;
@@ -312,7 +323,7 @@ export const posService = {
     }
     const finalActual = calculatedClosing !== undefined ? calculatedClosing : (data.actualClosing || 0);
 
-    const [cashAgg, cardAgg, creditAgg, cashTxAgg, cardTxAgg, creditTxAgg] = await Promise.all([
+    const [cashAgg, cardAgg, creditAgg, cashTxAgg, cardTxAgg, creditTxAgg, cashRefundTxAgg, cardRefundTxAgg] = await Promise.all([
       prisma.order.aggregate({
         where: { posSessionId: data.sessionId, paymentMethod: 'CASH' },
         _sum: { total: true }
@@ -347,11 +358,29 @@ export const posService = {
           gateway: { in: ['CREDIT_ACCOUNT', 'GARAGE_CREDIT'] }
         },
         _sum: { amount: true }
+      }),
+      prisma.paymentTransaction.aggregate({
+        where: {
+          order: { posSessionId: data.sessionId },
+          gateway: 'CASH',
+          status: { in: ['Refunded', 'REFUNDED'] }
+        },
+        _sum: { amount: true }
+      }),
+      prisma.paymentTransaction.aggregate({
+        where: {
+          order: { posSessionId: data.sessionId },
+          gateway: { in: ['CARD', 'VISA', 'MASTERCARD'] },
+          status: { in: ['Refunded', 'REFUNDED'] }
+        },
+        _sum: { amount: true }
       })
     ]);
 
-    const totalCashSales = cashTxAgg?._sum?.amount ?? cashAgg?._sum?.total ?? 0;
-    const totalCardSales = cardTxAgg?._sum?.amount ?? cardAgg?._sum?.total ?? 0;
+    const cashRefundTotal = Math.abs(cashRefundTxAgg?._sum?.amount || 0);
+    const cardRefundTotal = Math.abs(cardRefundTxAgg?._sum?.amount || 0);
+    const totalCashSales = (cashTxAgg?._sum?.amount ?? cashAgg?._sum?.total ?? 0) - cashRefundTotal;
+    const totalCardSales = (cardTxAgg?._sum?.amount ?? cardAgg?._sum?.total ?? 0) - cardRefundTotal;
     const totalCreditSales = creditTxAgg?._sum?.amount ?? creditAgg?._sum?.total ?? 0;
     const totalCashIn = (session as any).totalCashIn || 0;
     const totalCashDrop = (session as any).totalCashDrop || 0;
@@ -388,16 +417,31 @@ export const posService = {
     });
     if (!session) throw new Error("Session not found");
 
-    const orders = await prisma.order.findMany({
-      where: { posSessionId: sessionId }
-    });
+    const [orders, sessionReturns] = await Promise.all([
+      prisma.order.findMany({
+        where: { posSessionId: sessionId },
+      }),
+      prisma.returnRequest.findMany({
+        where: {
+          order: { posSessionId: sessionId },
+          status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
+        },
+        select: {
+          orderId: true,
+          refundAmount: true,
+          order: { select: { paymentMethod: true } },
+        },
+      }),
+    ]);
+
+    const totalReturns = sessionReturns.reduce((sum, r) => sum + Math.abs(r.refundAmount || 0), 0);
 
     const summary = {
       openingFloat: session.openingFloat,
       totalSales: 0,
-      totalReturns: 0, // In this system, maybe total returns are logged via vouchers or negative orders. Assuming we'll expand this later.
+      totalReturns,
       paymentMethods: {} as Record<string, number>,
-      netTotal: 0
+      netTotal: -totalReturns,
     };
 
     orders.forEach(order => {
@@ -405,6 +449,11 @@ export const posService = {
       summary.netTotal += order.total;
       const method = order.paymentMethod || 'UNKNOWN';
       summary.paymentMethods[method] = (summary.paymentMethods[method] || 0) + order.total;
+    });
+
+    sessionReturns.forEach(ret => {
+      const method = ret.order?.paymentMethod || 'UNKNOWN';
+      summary.paymentMethods[method] = (summary.paymentMethods[method] || 0) - Math.abs(ret.refundAmount || 0);
     });
 
     return {

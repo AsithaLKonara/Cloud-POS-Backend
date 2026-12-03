@@ -100,16 +100,16 @@ export const pnlService = {
 
     const hasDate = Object.keys(dateFilter).length > 0;
 
-    // 1. Orders Filter (Only completed/delivered/paid sales)
+    // 1. Orders Filter (Include paid, partially refunded, and refunded orders so refunds are cleanly deducted below)
     const orderWhere: any = {
-      paymentStatus: 'PAID',
+      paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
     };
     if (branchId) orderWhere.branchId = branchId;
     if (hasDate) orderWhere.createdAt = dateFilter;
 
-    // 2. Returns Filter (Approved or Completed RMA refunds)
+    // 2. Returns Filter (Approved, Completed, or Refunded RMA refunds)
     const returnWhere: any = {
-      status: { in: ['APPROVED', 'COMPLETED'] },
+      status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
     };
     if (branchId) returnWhere.order = { branchId };
     if (hasDate) returnWhere.createdAt = dateFilter;

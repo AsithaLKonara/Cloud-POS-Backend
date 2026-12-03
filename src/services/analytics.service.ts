@@ -107,6 +107,8 @@ export const analyticsService = {
       pendingOrdersCount,
       inventoryResult,
       returnsAgg,
+      currentRmaReturns,
+      previousRmaReturns,
       gatewayGroups,
       recentTransactions
     ] = await Promise.all([
@@ -162,6 +164,25 @@ export const analyticsService = {
         },
         _sum: { total: true }
       }),
+      prisma.returnRequest.findMany({
+        where: {
+          status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
+          createdAt: { gte: current.start, lte: current.end },
+          order: orderBaseFilter,
+        },
+        select: {
+          refundAmount: true,
+          order: { select: { paymentMethod: true } },
+        },
+      }),
+      prisma.returnRequest.aggregate({
+        where: {
+          status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
+          createdAt: { gte: previous.start, lte: previous.end },
+          order: orderBaseFilter,
+        },
+        _sum: { refundAmount: true },
+      }),
       prisma.order.groupBy({
         by: ['paymentMethod'],
         where: {
@@ -179,16 +200,19 @@ export const analyticsService = {
       })
     ]);
 
-    const currentRevenue = currentOrdersAgg._sum.total || 0;
+    const currentPartialRefunds = currentRmaReturns.reduce((sum, r) => sum + Math.abs(r.refundAmount || 0), 0);
+    const previousPartialRefunds = Math.abs(previousRmaReturns._sum.refundAmount || 0);
+
+    const currentRevenue = Math.max(0, (currentOrdersAgg._sum.total || 0) - currentPartialRefunds);
     const currentOrderCount = currentOrdersAgg._count || 0;
     const currentAvgOrderValue = currentOrderCount > 0 ? currentRevenue / currentOrderCount : 0;
 
-    const previousRevenue = previousOrdersAgg._sum.total || 0;
+    const previousRevenue = Math.max(0, (previousOrdersAgg._sum.total || 0) - previousPartialRefunds);
     const previousOrderCount = previousOrdersAgg._count || 0;
     const previousAvgOrderValue = previousOrderCount > 0 ? previousRevenue / previousOrderCount : 0;
 
     const inventoryValue = inventoryResult[0]?.total || 0;
-    const returnsValue = returnsAgg._sum.total || 0;
+    const returnsValue = (returnsAgg._sum.total || 0) + currentPartialRefunds;
 
     const paymentGateways: Record<string, { count: number, total: number }> = {};
     let totalGatewayAmount = 0;
@@ -202,6 +226,15 @@ export const analyticsService = {
       const total = group._sum.total || 0;
       paymentGateways[method].total += total;
       totalGatewayAmount += total;
+    });
+
+    currentRmaReturns.forEach(ret => {
+      const method = ret.order?.paymentMethod || 'UNKNOWN';
+      const amt = Math.abs(ret.refundAmount || 0);
+      if (paymentGateways[method]) {
+        paymentGateways[method].total = Math.max(0, paymentGateways[method].total - amt);
+        totalGatewayAmount = Math.max(0, totalGatewayAmount - amt);
+      }
     });
 
     const paymentGatewayPerformance = Object.entries(paymentGateways)
@@ -301,26 +334,49 @@ export const analyticsService = {
     const pendingTransfers = transferStats.find(t => t.status === 'PENDING')?._count.id || 0;
     const dispatchedTransfers = transferStats.find(t => t.status === 'DISPATCHED')?._count.id || 0;
 
-    // 3. Payment Tenders (CASH, CARD, CREDIT_ACCOUNT / GARAGE_CREDIT, BANK_TRANSFER)
+    // 3. Payment Tenders (CASH, CARD, CREDIT_ACCOUNT / GARAGE_CREDIT, BANK_TRANSFER) - deducting approved refunds
     const orderWhere: any = {
-      paymentStatus: 'PAID',
+      paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
       createdAt: { gte: current.start, lte: current.end },
     };
     if (branchId) orderWhere.branchId = branchId;
 
-    const tenderGroups = await prisma.order.groupBy({
-      by: ['paymentMethod'],
-      where: orderWhere,
-      _sum: { total: true },
-      _count: { id: true },
-    });
+    const [tenderGroups, tenderReturns] = await Promise.all([
+      prisma.order.groupBy({
+        by: ['paymentMethod'],
+        where: orderWhere,
+        _sum: { total: true },
+        _count: { id: true },
+      }),
+      prisma.returnRequest.findMany({
+        where: {
+          status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
+          createdAt: { gte: current.start, lte: current.end },
+          order: orderWhere,
+        },
+        select: {
+          refundAmount: true,
+          order: { select: { paymentMethod: true } },
+        },
+      }),
+    ]);
 
-    const tenders = tenderGroups.map(t => ({
-      method: t.paymentMethod || 'UNKNOWN',
-      amount: t._sum.total || 0,
-      count: t._count.id || 0,
-      percentage: pnl.summary.netRevenue > 0 ? Math.round(((t._sum.total || 0) / pnl.summary.netRevenue) * 100) : 0,
-    }));
+    const refundByMethod = new Map<string, number>();
+    for (const r of tenderReturns) {
+      const m = r.order?.paymentMethod || 'UNKNOWN';
+      refundByMethod.set(m, (refundByMethod.get(m) || 0) + Math.abs(r.refundAmount || 0));
+    }
+
+    const tenders = tenderGroups.map(t => {
+      const method = t.paymentMethod || 'UNKNOWN';
+      const netAmount = Math.max(0, (t._sum.total || 0) - (refundByMethod.get(method) || 0));
+      return {
+        method,
+        amount: netAmount,
+        count: t._count.id || 0,
+        percentage: pnl.summary.netRevenue > 0 ? Math.round((netAmount / pnl.summary.netRevenue) * 100) : 0,
+      };
+    });
 
     // 4. Detailed Branch Performance Matrix
     const allBranches = await prisma.branch.findMany({
@@ -331,11 +387,26 @@ export const analyticsService = {
 
     const branchMatrix = await Promise.all(
       allBranches.map(async (b) => {
-        const [bOrders, bExpenses, bInv, bActiveShift] = await Promise.all([
+        const [bOrders, bRefunds, bExpenses, bInv, bActiveShift] = await Promise.all([
           prisma.order.aggregate({
-            where: { branchId: b.id, paymentStatus: 'PAID', createdAt: { gte: current.start, lte: current.end } },
+            where: {
+              branchId: b.id,
+              paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
+              createdAt: { gte: current.start, lte: current.end },
+            },
             _sum: { total: true, subtotal: true },
             _count: { id: true },
+          }),
+          prisma.returnRequest.aggregate({
+            where: {
+              status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
+              createdAt: { gte: current.start, lte: current.end },
+              order: {
+                branchId: b.id,
+                paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
+              },
+            },
+            _sum: { refundAmount: true },
           }),
           prisma.branchExpense.aggregate({
             where: { branchId: b.id, date: { gte: current.start, lte: current.end } },
@@ -348,7 +419,7 @@ export const analyticsService = {
           }),
         ]);
 
-        const revenue = bOrders._sum.total || 0;
+        const revenue = Math.max(0, (bOrders._sum.total || 0) - Math.abs(bRefunds._sum.refundAmount || 0));
         const expenses = bExpenses._sum.amount || 0;
         const ordersCount = bOrders._count.id || 0;
 
@@ -443,12 +514,12 @@ export const analyticsService = {
     const yesterdayStart = new Date(todayStart);
     yesterdayStart.setDate(yesterdayStart.getDate() - 1);
 
-    // 1. Today's sales vs Yesterday
-    const [todayOrdersAgg, yesterdayOrdersAgg] = await Promise.all([
+    // 1. Today's sales vs Yesterday (deducting approved/refunded returns)
+    const [todayOrdersAgg, yesterdayOrdersAgg, todayRefundsAgg, yesterdayRefundsAgg] = await Promise.all([
       prisma.order.aggregate({
         where: {
           branchId,
-          paymentStatus: 'PAID',
+          paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
           createdAt: { gte: todayStart },
         },
         _sum: { total: true },
@@ -457,17 +528,33 @@ export const analyticsService = {
       prisma.order.aggregate({
         where: {
           branchId,
-          paymentStatus: 'PAID',
+          paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
           createdAt: { gte: yesterdayStart, lt: todayStart },
         },
         _sum: { total: true },
         _count: { id: true },
       }),
+      prisma.returnRequest.aggregate({
+        where: {
+          status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
+          createdAt: { gte: todayStart },
+          order: { branchId },
+        },
+        _sum: { refundAmount: true },
+      }),
+      prisma.returnRequest.aggregate({
+        where: {
+          status: { in: ['APPROVED', 'COMPLETED', 'REFUNDED'] },
+          createdAt: { gte: yesterdayStart, lt: todayStart },
+          order: { branchId },
+        },
+        _sum: { refundAmount: true },
+      }),
     ]);
 
-    const todaySales = todayOrdersAgg._sum.total || 0;
+    const todaySales = Math.max(0, (todayOrdersAgg._sum.total || 0) - Math.abs(todayRefundsAgg._sum.refundAmount || 0));
     const todayOrdersCount = todayOrdersAgg._count.id || 0;
-    const yesterdaySales = yesterdayOrdersAgg._sum.total || 0;
+    const yesterdaySales = Math.max(0, (yesterdayOrdersAgg._sum.total || 0) - Math.abs(yesterdayRefundsAgg._sum.refundAmount || 0));
     const salesGrowth = this.calculateTrend(todaySales, yesterdaySales);
 
     // 2. Active Cashier / Shift Status

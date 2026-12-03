@@ -446,11 +446,26 @@ export const orderService = {
   async refundOrder(id: string) {
     let order = await prisma.order.findUnique({
       where: { id },
-      include: { items: true }
+      include: { items: true, payments: true }
     });
 
     if (!order) throw new Error("Order not found");
     if (order.status === 'CANCELLED') throw new Error("Order already cancelled");
+
+    // Ensure initial Paid transaction exists before logging the reversal
+    if (order.payments.length === 0 && order.total > 0) {
+      await prisma.paymentTransaction.create({
+        data: {
+          orderId: order.id,
+          customerId: order.customerId,
+          gateway: order.paymentMethod || 'CASH',
+          method: order.paymentMethod || 'CASH',
+          amount: order.total,
+          status: 'Paid',
+          createdAt: order.createdAt
+        }
+      }).catch(() => {});
+    }
 
     // Revert status and payment
     order = await prisma.order.update({
@@ -459,8 +474,47 @@ export const orderService = {
         status: 'CANCELLED',
         paymentStatus: 'REFUNDED'
       },
-      include: { items: true }
+      include: { items: true, payments: true }
     });
+
+    // Record negative Refunded PaymentTransaction & ReturnRequest for Finance & P&L tracking
+    if (order.total > 0) {
+      await prisma.paymentTransaction.create({
+        data: {
+          orderId: order.id,
+          customerId: order.customerId,
+          gateway: order.paymentMethod || 'CASH',
+          method: 'REFUND',
+          amount: -Math.abs(order.total),
+          status: 'Refunded'
+        }
+      }).catch(() => {});
+
+      const existingRma = await prisma.returnRequest.findFirst({
+        where: { orderId: order.id, status: 'REFUNDED' }
+      });
+      if (!existingRma) {
+        const count = await prisma.returnRequest.count();
+        await prisma.returnRequest.create({
+          data: {
+            rmaId: `RET-ORD-${10000 + count + 1}-${Date.now().toString().slice(-4)}`,
+            orderId: order.id,
+            customerId: order.customerId,
+            status: 'REFUNDED',
+            reason: 'Order Full Refund',
+            refundAmount: order.total,
+            items: {
+              create: order.items.map((item) => ({
+                orderItemId: item.id,
+                variantId: item.variantId,
+                quantity: item.quantity,
+                inspectionStatus: 'RESTOCKABLE',
+              }))
+            }
+          }
+        }).catch(() => {});
+      }
+    }
 
     // Restore stock
     const branchId = order.branchId || (await prisma.branch.findFirst({ where: { OR: [{ name: 'Online' }, { code: 'ONLINE' }] } }))?.id;
@@ -483,10 +537,41 @@ export const orderService = {
   async refundPartialOrder(id: string, itemsToReturn: { variantId: string, qty: number }[], refundMethod?: string) {
     let order = await prisma.order.findUnique({
       where: { id },
-      include: { items: true }
+      include: { items: true, payments: true }
     });
 
     if (!order) throw new Error("Order not found");
+
+    // Ensure initial Paid transaction exists before recording partial refund
+    if (order.payments.length === 0 && order.total > 0) {
+      await prisma.paymentTransaction.create({
+        data: {
+          orderId: order.id,
+          customerId: order.customerId,
+          gateway: order.paymentMethod || 'CASH',
+          method: order.paymentMethod || 'CASH',
+          amount: order.total,
+          status: 'Paid',
+          createdAt: order.createdAt
+        }
+      }).catch(() => {});
+    }
+
+    let refundTotal = 0;
+    const returnItemsPayload: { orderItemId?: string; variantId: string; quantity: number; inspectionStatus: string }[] = [];
+
+    for (const returnedItem of itemsToReturn) {
+      const matchedOrderItem = order.items.find((oi) => oi.variantId === returnedItem.variantId);
+      const unitPrice = matchedOrderItem?.priceAtPurchase || 0;
+      const qty = Math.max(1, Number(returnedItem.qty) || 1);
+      refundTotal += unitPrice * qty;
+      returnItemsPayload.push({
+        ...(matchedOrderItem ? { orderItemId: matchedOrderItem.id } : {}),
+        variantId: returnedItem.variantId,
+        quantity: qty,
+        inspectionStatus: 'RESTOCKABLE',
+      });
+    }
 
     const branchId = order.branchId || (await prisma.branch.findFirst({ where: { OR: [{ name: 'Online' }, { code: 'ONLINE' }] } }))?.id;
     if (branchId) {
@@ -502,16 +587,50 @@ export const orderService = {
       }
     }
 
-    // Mark as partially refunded
-    order = await prisma.order.update({
+    // Mark as partially refunded (or fully refunded if refund covers entire order)
+    const alreadyRefunded = order.payments
+      .filter((p) => ['refunded', 'refund'].includes((p.status || '').toLowerCase()) || p.amount < 0)
+      .reduce((acc, p) => acc + Math.abs(p.amount), 0);
+    const isFull = alreadyRefunded + refundTotal >= order.total - 0.01;
+
+    const updatedOrder = await prisma.order.update({
       where: { id },
       data: {
-        paymentStatus: 'PARTIALLY_REFUNDED'
+        paymentStatus: isFull ? 'REFUNDED' : 'PARTIALLY_REFUNDED'
       },
       include: { items: true }
     });
 
-    return order;
+    if (refundTotal > 0) {
+      const gw = refundMethod || updatedOrder.paymentMethod || 'CASH';
+      await prisma.paymentTransaction.create({
+        data: {
+          orderId: updatedOrder.id,
+          customerId: updatedOrder.customerId,
+          gateway: gw,
+          method: 'REFUND',
+          amount: -Number(refundTotal.toFixed(2)),
+          status: 'Refunded'
+        }
+      }).catch(() => {});
+
+      const count = await prisma.returnRequest.count();
+      await prisma.returnRequest.create({
+        data: {
+          rmaId: `RET-POS-${10000 + count + 1}-${Date.now().toString().slice(-4)}`,
+          orderId: updatedOrder.id,
+          customerId: updatedOrder.customerId,
+          status: 'REFUNDED',
+          reason: refundMethod === 'STORE_CREDIT' ? 'POS Exchange Voucher' : `POS Return (${gw})`,
+          refundAmount: Number(refundTotal.toFixed(2)),
+          items: {
+            create: returnItemsPayload,
+          }
+        }
+      }).catch(() => {});
+    }
+
+    return updatedOrder;
   },
 
   async getOrderConfirmation(orderNumber: string) {
