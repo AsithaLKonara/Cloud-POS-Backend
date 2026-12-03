@@ -167,29 +167,62 @@ const prisma = basePrisma.$extends({
           args = args || {};
           const relField = CHILD_RELATION_SCOPING[model];
 
-          if (['findFirst', 'findMany', 'findUnique', 'count', 'aggregate', 'groupBy', 'update', 'delete', 'updateMany', 'deleteMany'].includes(operation)) {
-            if (model === 'ReturnItem') {
+          const tenantRelFilter =
+            model === 'ReturnRequest'
+              ? {
+                  OR: [
+                    { order: { tenantId: currentTenantId } },
+                    {
+                      AND: [
+                        { orderId: null },
+                        {
+                          OR: [
+                            { items: { some: { variant: { product: { tenantId: currentTenantId } } } } },
+                            { customer: { tenantId: currentTenantId } },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : model === 'ReturnItem'
+                ? {
+                    returnRequest: {
+                      OR: [
+                        { order: { tenantId: currentTenantId } },
+                        {
+                          AND: [
+                            { orderId: null },
+                            {
+                              OR: [
+                                { items: { some: { variant: { product: { tenantId: currentTenantId } } } } },
+                                { customer: { tenantId: currentTenantId } },
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  }
+                : model === 'CartItem'
+                  ? { variant: { product: { tenantId: currentTenantId } } }
+                  : { [relField]: { tenantId: currentTenantId } };
+
+          if (['findFirst', 'findMany', 'count', 'aggregate', 'groupBy', 'updateMany', 'deleteMany'].includes(operation)) {
+            // Compose with AND so existing nested relation filters (e.g. order: { payments: { none: ... } }) are never overwritten
+            if (args.where && Object.keys(args.where).length > 0) {
               args.where = {
-                ...args.where,
-                returnRequest: {
-                  order: {
-                    tenantId: currentTenantId,
-                  },
-                },
-              };
-            } else if (model === 'CartItem') {
-              args.where = {
-                ...args.where,
-                variant: {
-                  product: {
-                    tenantId: currentTenantId,
-                  },
-                },
+                AND: [args.where, tenantRelFilter],
               };
             } else {
+              args.where = tenantRelFilter;
+            }
+          } else if (['findUnique', 'update', 'delete'].includes(operation)) {
+            if (model !== 'ReturnItem' && model !== 'CartItem') {
               args.where = {
                 ...args.where,
                 [relField]: {
+                  ...(args.where?.[relField] && typeof args.where[relField] === 'object' ? args.where[relField] : {}),
                   tenantId: currentTenantId,
                 },
               };

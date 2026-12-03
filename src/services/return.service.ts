@@ -157,57 +157,135 @@ export const returnService = {
   getReturns: async (page: number, limit: number, search?: string, status?: string, customerId?: string, origin?: string, type?: string) => {
     const skip = (page - 1) * limit;
 
-    let whereClause: any = {};
+    // Auto-sync any historical refunded/partially-refunded orders missing ReturnRequest rows
+    try {
+      const refundedOrdersMissingRma = await prisma.order.findMany({
+        where: {
+          paymentStatus: { in: ['REFUNDED', 'PARTIALLY_REFUNDED'] },
+          returnRequests: { none: {} },
+        },
+        include: {
+          payments: true,
+        },
+        take: 50,
+      });
+
+      for (const ord of refundedOrdersMissingRma) {
+        const refundedSum = ord.payments
+          .filter((p) => ['refunded', 'refund'].includes((p.status || '').toLowerCase()) || p.amount < 0)
+          .reduce((acc, p) => acc + Math.abs(p.amount), 0);
+        const refundAmt = refundedSum > 0 ? refundedSum : ord.total;
+        const count = await prisma.returnRequest.count();
+        await prisma.returnRequest.create({
+          data: {
+            rmaId: `RET-ORD-${10000 + count + 1}-${ord.id.slice(0, 4).toUpperCase()}`,
+            orderId: ord.id,
+            customerId: ord.customerId,
+            status: 'REFUNDED',
+            reason: ord.type === 'POS' ? 'POS Order Refund' : 'Order Refund',
+            refundAmount: refundAmt,
+            createdAt: ord.updatedAt || ord.createdAt,
+          },
+        }).catch(() => {});
+      }
+    } catch {
+      // Soft-fail backfill
+    }
+
+    const andConditions: any[] = [];
     if (status && status !== 'ALL') {
-      whereClause.status = status;
+      andConditions.push({ status });
     }
-    
+
     if (customerId) {
-      whereClause.customerId = customerId;
+      andConditions.push({ customerId });
     }
-    
+
     if (origin && origin !== 'ALL') {
       if (origin === 'POS') {
-        whereClause.OR = [
-          ...(whereClause.OR || []),
-          { order: { type: 'POS' } },
-          { order: { orderNumber: { startsWith: 'POS' } } },
-          { reason: { contains: 'POS', mode: 'insensitive' } }
-        ];
+        andConditions.push({
+          OR: [
+            { order: { type: 'POS' } },
+            { order: { orderNumber: { startsWith: 'POS' } } },
+            { reason: { contains: 'POS', mode: 'insensitive' } },
+            { rmaId: { startsWith: 'RET-POS' } },
+          ],
+        });
       } else if (origin === 'COURIER') {
-        whereClause.AND = [
-          ...(whereClause.AND || []),
-          { OR: [{ order: { type: { not: 'POS' } } }, { orderId: null }] },
-          { NOT: { order: { orderNumber: { startsWith: 'POS' } } } }
-        ];
+        andConditions.push({
+          AND: [
+            { OR: [{ order: { type: { not: 'POS' } } }, { orderId: null }] },
+            { OR: [{ orderId: null }, { NOT: { order: { orderNumber: { startsWith: 'POS' } } } }] },
+            { OR: [{ reason: null }, { NOT: { reason: { contains: 'POS', mode: 'insensitive' } } }] },
+          ],
+        });
       }
     }
 
     if (type && type !== 'ALL') {
       if (type === 'EXCHANGE') {
-        whereClause.OR = [
-          ...(whereClause.OR || []),
-          { reason: { contains: 'EXCHANGE', mode: 'insensitive' } },
-          { customerNote: { contains: 'EXCHANGE', mode: 'insensitive' } }
-        ];
+        andConditions.push({
+          OR: [
+            { reason: { contains: 'EXCHANGE', mode: 'insensitive' } },
+            { customerNote: { contains: 'EXCHANGE', mode: 'insensitive' } },
+            { reason: { contains: 'STORE_CREDIT', mode: 'insensitive' } },
+          ],
+        });
       } else if (type === 'REFUND') {
-        whereClause.NOT = [
-          { reason: { contains: 'EXCHANGE', mode: 'insensitive' } }
-        ];
+        andConditions.push({
+          AND: [
+            { OR: [{ reason: null }, { NOT: { reason: { contains: 'EXCHANGE', mode: 'insensitive' } } }] },
+            { OR: [{ customerNote: null }, { NOT: { customerNote: { contains: 'EXCHANGE', mode: 'insensitive' } } }] },
+          ],
+        });
       }
     }
 
     if (search) {
-      whereClause.OR = [
-        ...(whereClause.OR || []),
-        { rmaId: { contains: search, mode: 'insensitive' } },
-        { customer: { firstName: { contains: search, mode: 'insensitive' } } },
-        { customer: { lastName: { contains: search, mode: 'insensitive' } } },
-        { order: { orderNumber: { contains: search, mode: 'insensitive' } } }
-      ];
+      andConditions.push({
+        OR: [
+          { rmaId: { contains: search, mode: 'insensitive' } },
+          { reason: { contains: search, mode: 'insensitive' } },
+          { customer: { firstName: { contains: search, mode: 'insensitive' } } },
+          { customer: { lastName: { contains: search, mode: 'insensitive' } } },
+          { order: { orderNumber: { contains: search, mode: 'insensitive' } } },
+        ],
+      });
     }
 
-    const [total, returns] = await Promise.all([
+    const whereClause: any = andConditions.length > 0 ? { AND: andConditions } : {};
+
+    const mapReturnRow = (r: any) => {
+      const reasonLower = (r.reason || '').toLowerCase();
+      const noteLower = (r.customerNote || '').toLowerCase();
+      const adminLower = (r.adminNote || '').toLowerCase();
+      const isPos =
+        r.order?.type === 'POS' ||
+        r.order?.orderNumber?.startsWith('POS') ||
+        r.rmaId?.startsWith('RET-POS') ||
+        reasonLower.includes('pos');
+      const isExchange =
+        reasonLower.includes('exchange') ||
+        noteLower.includes('exchange') ||
+        reasonLower.includes('store_credit');
+
+      return {
+        id: r.id,
+        rmaId: r.rmaId,
+        orderId: r.order?.orderNumber || null,
+        customer: r.customer
+          ? `${r.customer.firstName || ''} ${r.customer.lastName || ''}`.trim() || r.customer.email || 'Customer'
+          : 'Walk-in / POS Customer',
+        date: r.createdAt.toISOString().split('T')[0],
+        status: r.status,
+        amount: r.refundAmount || 0,
+        origin: isPos ? 'POS' : 'COURIER',
+        type: isExchange ? 'EXCHANGE' : 'REFUND',
+        reason: r.reason || r.adminNote || 'Return Request',
+      };
+    };
+
+    const [total, returns, allForSummary] = await Promise.all([
       prisma.returnRequest.count({ where: whereClause }),
       prisma.returnRequest.findMany({
         where: whereClause,
@@ -218,29 +296,32 @@ export const returnService = {
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
-      })
+      }),
+      prisma.returnRequest.findMany({
+        include: {
+          order: { select: { type: true, orderNumber: true } },
+        },
+      }),
     ]);
 
+    const summaryMapped = allForSummary.map(mapReturnRow);
+    const summary = {
+      totalCount: summaryMapped.length,
+      posCount: summaryMapped.filter((r) => r.origin === 'POS').length,
+      courierCount: summaryMapped.filter((r) => r.origin === 'COURIER').length,
+      exchangeCount: summaryMapped.filter((r) => r.type === 'EXCHANGE').length,
+      refundCount: summaryMapped.filter((r) => r.type === 'REFUND').length,
+      totalRefundAmount: summaryMapped
+        .filter((r) => r.status === 'REFUNDED' || r.status === 'APPROVED' || r.status === 'COMPLETED' || r.status === 'RECEIVED')
+        .reduce((acc, r) => acc + Math.abs(r.amount || 0), 0),
+    };
+
     return {
-      returns: returns.map(r => {
-        const isPos = r.order?.type === 'POS' || r.order?.orderNumber?.startsWith('POS') || r.reason?.toLowerCase().includes('pos');
-        const isExchange = r.reason?.toLowerCase().includes('exchange') || r.customerNote?.toLowerCase().includes('exchange');
-        return {
-          id: r.id,
-          rmaId: r.rmaId,
-          orderId: r.order?.orderNumber || null,
-          customer: r.customer ? `${r.customer.firstName} ${r.customer.lastName || ''}`.trim() : 'Walk-in / POS Customer',
-          date: r.createdAt.toISOString().split('T')[0],
-          status: r.status,
-          amount: r.refundAmount,
-          origin: isPos ? 'POS' : 'COURIER',
-          type: isExchange ? 'EXCHANGE' : 'REFUND',
-          reason: r.reason
-        };
-      }),
+      returns: returns.map(mapReturnRow),
       total,
       page,
-      totalPages: Math.ceil(total / limit)
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      summary,
     };
   },
 
@@ -366,12 +447,30 @@ export const returnService = {
       }
     }
 
-    // 3. If refunded, update order status
+    // 3. If refunded, update order status and create PaymentTransaction refund record
     if (status === 'REFUNDED' && updated.orderId) {
-      await prisma.order.update({
+      const order = await prisma.order.update({
         where: { id: updated.orderId },
-        data: { paymentStatus: 'REFUNDED' }
+        data: { paymentStatus: 'REFUNDED' },
+        include: { payments: true },
       });
+
+      const refundAmt = updated.refundAmount > 0 ? updated.refundAmount : order.total;
+      const hasRefundTx = order.payments.some(
+        (p) => ['refunded', 'refund'].includes((p.status || '').toLowerCase()) || p.amount < 0
+      );
+      if (!hasRefundTx && refundAmt > 0) {
+        await prisma.paymentTransaction.create({
+          data: {
+            orderId: order.id,
+            customerId: order.customerId,
+            gateway: order.paymentMethod || 'CASH',
+            method: 'REFUND',
+            amount: -Math.abs(refundAmt),
+            status: 'Refunded',
+          },
+        }).catch(() => {});
+      }
     }
 
     return updated;
@@ -416,10 +515,11 @@ export const returnService = {
       }
 
       const rmaId = `RMA-MANUAL-${Date.now()}`;
-      await tx.returnRequest.create({
+      const createdRma = await tx.returnRequest.create({
         data: {
           rmaId,
-          status: 'RECEIVED', // Manual returns are instantly received
+          status: items[0]?.notes?.includes('POS') ? 'REFUNDED' : 'RECEIVED',
+          reason: items[0]?.notes || 'Manual Store Return',
           adminNote: 'Manual Bulk Return',
           refundAmount: totalRefundAmount, // Persist calculated amount
           items: {
@@ -433,7 +533,45 @@ export const returnService = {
         }
       });
 
-      return { success: true, refundAmount: totalRefundAmount };
+      return { success: true, refundAmount: totalRefundAmount, returnRequest: createdRma };
     });
-  }
+  },
+
+  bulkUpdateReturns: async (resolutions: Record<string, { condition: string; action: string }>) => {
+    const entries = Object.entries(resolutions || {});
+    if (entries.length === 0) {
+      throw new Error('No return resolutions provided');
+    }
+
+    const updated: any[] = [];
+    for (const [id, res] of entries) {
+      const rma = await prisma.returnRequest.findUnique({
+        where: { id },
+        include: { items: true, order: { include: { payments: true } } },
+      });
+      if (!rma) continue;
+
+      const nextStatus = res.action === 'REJECT' ? 'REJECTED' : 'REFUNDED';
+      const itemsPayload = rma.items.map((item) => ({
+        id: item.id,
+        condition: res.condition || 'RESTOCKABLE',
+        inspectionStatus: res.condition === 'DAMAGED' ? 'DAMAGED' : 'RESTOCKABLE',
+      }));
+
+      const result = await returnService.updateReturnStatus(id, nextStatus, itemsPayload);
+      if (res.action === 'APPROVE_STORE_CREDIT' && rma.refundAmount > 0) {
+        const code = `VCH-${Math.round(rma.refundAmount)}-${Math.floor(1000 + Math.random() * 9000)}`;
+        await prisma.exchangeVoucher.create({
+          data: {
+            code,
+            value: rma.refundAmount,
+            status: 'ACTIVE',
+          },
+        }).catch(() => {});
+      }
+      updated.push(result);
+    }
+
+    return { success: true, count: updated.length, updated };
+  },
 };

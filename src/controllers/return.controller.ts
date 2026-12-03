@@ -81,3 +81,13 @@ export const processBulkManualReturns = async (req: Request, res: Response) => {
     res.status(400).json({ error: error.message });
   }
 };
+
+export const bulkUpdateReturns = async (req: Request, res: Response) => {
+  try {
+    const { resolutions } = req.body;
+    const data = await returnService.bulkUpdateReturns(resolutions);
+    res.status(200).json(data);
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+};
