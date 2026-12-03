@@ -64,9 +64,13 @@ import path from "path";
 import fs from "fs";
 import { RoleService } from "./services/role.service";
 import { SettingService } from "./services/setting.service";
+import { assertVaultConfig } from "./utils/vault-crypto";
 
 
 dotenv.config();
+if (process.env.NODE_ENV === "production") {
+  assertVaultConfig();
+}
 
 const app = express();
 app.set('trust proxy', 1); // Trust the first proxy (e.g. Cloudflare) to accurately read X-Forwarded-For

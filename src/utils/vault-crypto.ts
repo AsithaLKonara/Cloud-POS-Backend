@@ -9,12 +9,61 @@ const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12; // 96 bits recommended for GCM
 const AUTH_TAG_LENGTH = 16; // 128 bits
 const MASTER_KEY_INFO = 'xonit-vault-tenant-v1';
+const MIN_MASTER_KEY_LENGTH = 32;
+
+const DISALLOWED_MASTER_KEYS = new Set([
+  'xonit-master-entropy-key-32-bytes-secure',
+  'your_vault_master_key_here',
+  'change_this_to_a_secure_random_64_char_hex_key',
+  'changeme',
+]);
+
+// Ephemeral per-process fallback key strictly for isolated unit tests when env is unset
+let ephemeralTestKey: string | null = null;
+
+function isWeakMasterKey(key: string): boolean {
+  return key.length < MIN_MASTER_KEY_LENGTH || DISALLOWED_MASTER_KEYS.has(key);
+}
+
+/**
+ * Resolves and validates the primary master encryption key.
+ * Refuses missing, short (<32 chars), or hardcoded placeholder keys outside isolated test runs.
+ */
+export function getVaultMasterKey(): string {
+  const configured = process.env.VAULT_MASTER_KEY?.trim();
+
+  if (configured) {
+    if (isWeakMasterKey(configured)) {
+      throw new Error(
+        `VAULT_MASTER_KEY is too weak or uses a prohibited placeholder (minimum ${MIN_MASTER_KEY_LENGTH} characters required).`
+      );
+    }
+    return configured;
+  }
+
+  if (process.env.NODE_ENV === 'test') {
+    if (!ephemeralTestKey) {
+      ephemeralTestKey = crypto.randomBytes(32).toString('hex');
+    }
+    return ephemeralTestKey;
+  }
+
+  throw new Error(
+    'VAULT_MASTER_KEY is missing. Refusing to fall back to a hardcoded encryption key. Generate one with: openssl rand -hex 32'
+  );
+}
+
+/**
+ * Validates vault master key configuration at application startup.
+ */
+export function assertVaultConfig(): void {
+  getVaultMasterKey();
+}
 
 /**
  * Derives a tenant-specific 256-bit encryption key using HKDF-SHA256.
  */
-function deriveTenantKey(tenantId: string): Buffer {
-  const masterKey = process.env.VAULT_MASTER_KEY || process.env.JWT_SECRET || 'xonit-master-entropy-key-32-bytes-secure';
+function deriveTenantKey(tenantId: string, masterKey: string): Buffer {
   return Buffer.from(
     crypto.hkdfSync(
       'sha256',
@@ -32,15 +81,19 @@ export interface EncryptedPayload {
   authTag: string;    // Base64
 }
 
-/**
- * Encrypts a plaintext string or serialized JSON object for a specific tenant.
- */
-export function encryptVaultSecret(plaintext: string, tenantId: string): EncryptedPayload {
+export function encryptVaultSecretWithKey(
+  plaintext: string,
+  tenantId: string,
+  masterKey: string
+): EncryptedPayload {
   if (!tenantId) {
     throw new Error('Tenant ID is strictly required for vault encryption isolation.');
   }
+  if (!masterKey || masterKey.length < MIN_MASTER_KEY_LENGTH) {
+    throw new Error(`Master key must be at least ${MIN_MASTER_KEY_LENGTH} characters.`);
+  }
 
-  const key = deriveTenantKey(tenantId);
+  const key = deriveTenantKey(tenantId, masterKey);
   const iv = crypto.randomBytes(IV_LENGTH);
 
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv, {
@@ -59,16 +112,16 @@ export function encryptVaultSecret(plaintext: string, tenantId: string): Encrypt
   };
 }
 
-/**
- * Decrypts a ciphertext payload for a specific tenant using AES-256-GCM.
- * Throws an error if the payload was tampered with or decrypted with the wrong tenant key.
- */
-export function decryptVaultSecret(payload: EncryptedPayload, tenantId: string): string {
+export function decryptVaultSecretWithKey(
+  payload: EncryptedPayload,
+  tenantId: string,
+  masterKey: string
+): string {
   if (!tenantId) {
     throw new Error('Tenant ID is strictly required for vault decryption isolation.');
   }
 
-  const key = deriveTenantKey(tenantId);
+  const key = deriveTenantKey(tenantId, masterKey);
   const iv = Buffer.from(payload.iv, 'base64');
   const authTag = Buffer.from(payload.authTag, 'base64');
 
@@ -82,6 +135,53 @@ export function decryptVaultSecret(payload: EncryptedPayload, tenantId: string):
   decrypted += decipher.final('utf8');
 
   return decrypted;
+}
+
+/**
+ * Encrypts a plaintext string or serialized JSON object for a specific tenant.
+ */
+export function encryptVaultSecret(plaintext: string, tenantId: string): EncryptedPayload {
+  return encryptVaultSecretWithKey(plaintext, tenantId, getVaultMasterKey());
+}
+
+/**
+ * Decrypts a ciphertext payload for a specific tenant using AES-256-GCM.
+ * Supports optional rotation read-fallback via VAULT_PREVIOUS_KEYS (comma-separated).
+ */
+export function decryptVaultSecret(payload: EncryptedPayload, tenantId: string): string {
+  const primaryKey = getVaultMasterKey();
+  try {
+    return decryptVaultSecretWithKey(payload, tenantId, primaryKey);
+  } catch (primaryErr) {
+    const prevRaw = process.env.VAULT_PREVIOUS_KEYS?.trim();
+    if (prevRaw) {
+      const candidates = prevRaw
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+      for (const candidateKey of candidates) {
+        try {
+          return decryptVaultSecretWithKey(payload, tenantId, candidateKey);
+        } catch {
+          // Try next previous key
+        }
+      }
+    }
+    throw primaryErr;
+  }
+}
+
+/**
+ * Rotates an encrypted payload from an old master key to the active (or specified) master key.
+ */
+export function rotateVaultPayload(
+  payload: EncryptedPayload,
+  tenantId: string,
+  oldMasterKey: string,
+  newMasterKey: string = getVaultMasterKey()
+): EncryptedPayload {
+  const plaintext = decryptVaultSecretWithKey(payload, tenantId, oldMasterKey);
+  return encryptVaultSecretWithKey(plaintext, tenantId, newMasterKey);
 }
 
 /**
