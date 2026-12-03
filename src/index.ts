@@ -65,11 +65,14 @@ import fs from "fs";
 import { RoleService } from "./services/role.service";
 import { SettingService } from "./services/setting.service";
 import { assertVaultConfig } from "./utils/vault-crypto";
+import { APP_CORS_OPTIONS, HEADLESS_CORS_OPTIONS } from "./config/cors";
+import { assertTurnstileConfig } from "./middlewares/turnstile.middleware";
 
 
 dotenv.config();
 if (process.env.NODE_ENV === "production") {
   assertVaultConfig();
+  assertTurnstileConfig();
 }
 
 const app = express();
@@ -109,49 +112,10 @@ app.use(helmet({
   xssFilter: true, // Adds X-XSS-Protection
 }));
 app.use(compression());
-app.use(cors({
-  origin: function(origin, callback) {
-    // Allow non-browser requests (e.g. mobile apps, curl, server-to-server)
-    if (!origin) return callback(null, true);
-    
-    const envAllowed = [
-      process.env.FRONTEND_URL,
-      process.env.ADMIN_URL,
-      process.env.STOREFRONT_URL,
-      ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [])
-    ].filter(Boolean) as string[];
-
-    // Check exact matches or www variants
-    const isExactMatch = envAllowed.some(allowed => 
-      origin === allowed || 
-      origin === allowed.replace('https://', 'https://www.') ||
-      origin === allowed.replace('http://', 'http://www.')
-    );
-
-    // Allow VPS IP addresses (e.g. http://123.45.67.89:3000), localhost, and local network IPs
-    const isLocalOrVpsIp = /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin);
-
-    if (isExactMatch || isLocalOrVpsIp || origin.endsWith('.up.railway.app') || origin.endsWith('.xonit.space')) {
-      callback(null, true);
-    } else {
-      // In production headless architecture, allow requests from customer storefronts (scoped API key handles auth)
-      callback(null, true);
-    }
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: [
-    'Content-Type',
-    'Authorization',
-    'x-csrf-token',
-    'x-client-id',
-    'x-api-key',
-    'x-tenant-id',
-    'x-branch-id',
-    'x-refresh-token'
-  ],
-  exposedHeaders: ['set-cookie', 'x-csrf-token']
-}));
+// Route-aware CORS: external storefronts use uncredentialed API-key CORS only on /api/v1/headless;
+// all cookie/session routes strictly enforce trusted first-party origins.
+app.use('/api/v1/headless', cors(HEADLESS_CORS_OPTIONS));
+app.use(cors(APP_CORS_OPTIONS));
 
 app.use(cookieParser());
 app.use(express.json());
