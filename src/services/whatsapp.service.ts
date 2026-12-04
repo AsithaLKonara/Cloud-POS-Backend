@@ -2,6 +2,7 @@ import axios from 'axios';
 import { logger } from '../utils/logger';
 import prisma from '../config/prisma';
 import { TenantIntegrationService, WhatsAppConfig } from './tenant-integration.service';
+import { assertProductionIntegration } from '../utils/production-guard.util';
 
 export interface WhatsAppSendResult {
   success: boolean;
@@ -128,7 +129,14 @@ export class WhatsAppService {
       }
     }
 
-    // Sandbox / Test Simulator Mode
+    // Require live Meta WhatsApp credentials in production instead of simulating success
+    assertProductionIntegration(
+      'WhatsApp Cloud API',
+      false,
+      'Disable sandbox mode and set valid Meta phoneNumberId + accessToken'
+    );
+
+    // Sandbox / Test Simulator Mode (dev/test only)
     const simulatedMsgId = `wamid.sandbox_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     const latencyMs = Math.floor(45 + Math.random() * 35);
 

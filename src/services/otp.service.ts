@@ -1,6 +1,7 @@
 import { redisClient } from '../config/redis';
 import { logger } from '../utils/logger';
 import { NotificationService } from './notification.service';
+import { isMockFallbackAllowed } from '../utils/production-guard.util';
 
 const OTP_EXPIRY_SECONDS = 300; // 5 minutes
 
@@ -24,7 +25,11 @@ export const otpService = {
       await NotificationService.sendBulkSms([phone], message);
       logger.info(`[OTP] Sent OTP to ${phone} via Send.lk`);
     } catch (err) {
-      // Fallback: log to console so development still works
+      if (!isMockFallbackAllowed()) {
+        await Promise.resolve(redisClient.del(redisKey)).catch(() => {});
+        throw err;
+      }
+      // Dev/test fallback: log to console so local development still works
       logger.warn(`[OTP] Failed to send SMS via gateway, falling back to console mock`, err);
       console.log(`\n\n=== MOCK SMS ===\nTo: ${phone}\nOTP: ${otp}\n================\n\n`);
     }

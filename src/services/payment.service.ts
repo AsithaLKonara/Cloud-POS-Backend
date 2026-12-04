@@ -1,4 +1,6 @@
+import crypto from 'crypto';
 import prisma from '../config/prisma';
+import { assertProductionIntegration, isMockFallbackAllowed } from '../utils/production-guard.util';
 
 export const paymentService = {
   async initiatePayment(orderId: string, method: string) {
@@ -70,7 +72,13 @@ export const paymentService = {
       };
     }
 
-    // Generate a mock redirect URL for our internal mock gateway
+    assertProductionIntegration(
+      `Payment Gateway (${method.toUpperCase()})`,
+      false,
+      'Configure live gateway credentials instead of internal mock checkout'
+    );
+
+    // Non-production dev/sandbox redirect URL for internal mock gateway
     const redirectUrl = `/mock-gateway?method=${method.toLowerCase()}&orderNumber=${order.orderNumber}&amount=${order.total}`;
 
     return {
@@ -160,14 +168,18 @@ export const paymentService = {
       throw new Error('Missing webhook signature');
     }
 
-    const secret = process.env.PAYMENT_WEBHOOK_SECRET || 'laural-clothing-mock-secret';
-    const crypto = require('crypto');
+    const configuredSecret = process.env.PAYMENT_WEBHOOK_SECRET?.trim() || '';
+    assertProductionIntegration('Payment Webhook', Boolean(configuredSecret), 'PAYMENT_WEBHOOK_SECRET');
+
+    const secret = configuredSecret || 'laural-clothing-mock-secret';
     const expectedSignature = crypto
       .createHmac('sha256', secret)
       .update(JSON.stringify(payload))
       .digest('hex');
 
-    if (signature !== expectedSignature) {
+    const sigBuf = Buffer.from(String(signature), 'utf8');
+    const expBuf = Buffer.from(expectedSignature, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       throw new Error('Invalid webhook signature');
     }
 

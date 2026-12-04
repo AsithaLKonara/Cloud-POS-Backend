@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { assertProductionIntegration } from '../utils/production-guard.util';
 
 export interface ShippingDetails {
   orderId: string;
@@ -33,6 +34,7 @@ export const FardarService = {
     const clientId = process.env.FARDAR_CLIENT_ID;
 
     if (!apiUrl || !apiKey || !clientId) {
+      assertProductionIntegration('Fardar Express', false, 'FARDAR_API_URL, FARDAR_API_KEY, FARDAR_CLIENT_ID');
       console.warn('[FardarService] Missing FARDAR credentials. Falling back to mock.');
       return this.mockCreateShipment();
     }
@@ -110,6 +112,7 @@ export const FardarService = {
     const clientId = process.env.FARDAR_CLIENT_ID;
 
     if (!apiUrl || !apiKey || !clientId) {
+      assertProductionIntegration('Fardar Express', false, 'FARDAR_API_URL, FARDAR_API_KEY, FARDAR_CLIENT_ID');
       return this.mockTrackShipment(trackingNumber);
     }
 

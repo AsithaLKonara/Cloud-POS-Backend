@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import prisma from '../../config/prisma';
+import { assertProductionIntegration, isMockFallbackAllowed } from '../../utils/production-guard.util';
 
 export interface OnePayCheckoutPayload {
   orderId: string;
@@ -43,8 +44,9 @@ export const onepayService = {
     const reference = order.orderNumber;
     const redirectUrl = `${storefrontUrl}/checkout/success?orderNumber=${order.orderNumber}&gateway=onepay`;
 
-    // If OnePay credentials are not configured, provide a mock/sandbox flow for development
+    // Fail closed in production when OnePay credentials are absent; allow sandbox simulation only in dev/test
     if (!appId || !appToken || !hashSalt) {
+      assertProductionIntegration('OnePay', false, 'ONEPAY_APP_ID, ONEPAY_APP_TOKEN, ONEPAY_HASH_SALT');
       console.warn('[OnePay] Live credentials not set (ONEPAY_APP_ID / ONEPAY_APP_TOKEN / ONEPAY_HASH_SALT). Using sandbox simulation.');
       return {
         success: true,
@@ -143,11 +145,21 @@ export const onepayService = {
       throw new Error(`Order ${orderNumber} not found for OnePay callback`);
     }
 
-    // Verify hash if salt is configured and hash is provided
-    if (hashSalt && payload.hash && amount) {
-      const computedHash = this.generateHash(appId, orderNumber, amount, 'LKR', hashSalt);
-      if (computedHash.toLowerCase() !== payload.hash.toLowerCase()) {
-        console.warn(`[OnePay Webhook] Hash mismatch for order ${orderNumber}`);
+    // Verify hash strictly in production and whenever salt + hash are supplied
+    assertProductionIntegration('OnePay Webhook', Boolean(hashSalt), 'ONEPAY_HASH_SALT');
+    if (hashSalt) {
+      const providedHash = String(payload.hash || '');
+      if (!providedHash || !amount) {
+        if (!isMockFallbackAllowed()) {
+          throw new Error('Missing OnePay webhook signature or amount');
+        }
+      } else {
+        const computedHash = this.generateHash(appId, orderNumber, amount, 'LKR', hashSalt);
+        const a = Buffer.from(computedHash.toLowerCase(), 'utf8');
+        const b = Buffer.from(providedHash.toLowerCase(), 'utf8');
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          throw new Error(`Invalid OnePay webhook signature for order ${orderNumber}`);
+        }
       }
     }
 

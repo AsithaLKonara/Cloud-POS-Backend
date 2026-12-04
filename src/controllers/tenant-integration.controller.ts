@@ -78,7 +78,7 @@ export class TenantIntegrationController {
       const result = await TenantIntegrationService.testConnection(tenantId, type, provider);
       res.status(200).json({ success: true, data: result });
     } catch (err: any) {
-      res.status(400).json({ success: false, message: err.message || 'Connection test failed' });
+      res.status(err?.statusCode || 400).json({ success: false, code: err?.code, message: err.message || 'Connection test failed' });
     }
   }
 
@@ -97,7 +97,7 @@ export class TenantIntegrationController {
         data: result,
       });
     } catch (err: any) {
-      res.status(400).json({ success: false, message: err.message || 'Failed to send test message' });
+      res.status(err?.statusCode || 400).json({ success: false, code: err?.code, message: err.message || 'Failed to send test message' });
     }
   }
 }

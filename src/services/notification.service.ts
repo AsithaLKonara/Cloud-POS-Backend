@@ -1,6 +1,7 @@
 import axios from 'axios';
 import webpush from 'web-push';
 import prisma from '../config/prisma';
+import { assertProductionIntegration } from '../utils/production-guard.util';
 
 // Configure web-push with VAPID keys
 // In production, these should be generated once and stored in .env
@@ -24,6 +25,7 @@ export class NotificationService {
     const senderId = process.env.SEND_LK_SENDER_ID || 'LAURAL';
 
     if (!apiKey) {
+      assertProductionIntegration('Send.lk SMS Gateway', false, 'SEND_LK_API_KEY');
       console.warn('SEND_LK_API_KEY is missing. Mocking SMS send...');
       return { success: true, sentCount: numbers.length, failedCount: 0, mocked: true };
     }
