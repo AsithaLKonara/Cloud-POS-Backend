@@ -67,6 +67,7 @@ import { SettingService } from "./services/setting.service";
 import { assertVaultConfig } from "./utils/vault-crypto";
 import { APP_CORS_OPTIONS, HEADLESS_CORS_OPTIONS } from "./config/cors";
 import { assertTurnstileConfig } from "./middlewares/turnstile.middleware";
+import { isPrimarySchedulerWorker } from "./utils/cron-lock.util";
 
 
 dotenv.config();
@@ -226,9 +227,15 @@ app.listen(PORT as number, '0.0.0.0', async () => {
   //   logger.error("Failed to seed default roles and permissions on startup", err);
   // }
 
-  // Register background cron jobs
-  registerScheduledJobs();
-  initFardarSync();
+  // Register background cron jobs strictly on primary cluster worker (instance 0 / standalone)
+  if (isPrimarySchedulerWorker()) {
+    registerScheduledJobs();
+    initFardarSync();
+  } else {
+    logger.info(
+      `[Scheduler] Cluster worker NODE_APP_INSTANCE=${process.env.NODE_APP_INSTANCE} skipping duplicate cron registration.`
+    );
+  }
 });
 
 export default app;
