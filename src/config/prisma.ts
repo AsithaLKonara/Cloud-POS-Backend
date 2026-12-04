@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import * as dotenv from 'dotenv';
 import { requestContext } from '../context/RequestContext';
 import { logger } from '../utils/logger';
+import { wrapPoolWithQuerySerializer } from '../utils/pg-pool-guard.util';
 import * as path from 'path';
 
 dotenv.config();
@@ -14,12 +15,14 @@ if (!process.env.DATABASE_URL) {
   dotenv.config({ path: path.join(__dirname, '../../../.env') });
 }
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  max: 30,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000,
-});
+const pool = wrapPoolWithQuerySerializer(
+  new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: 30,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  })
+);
 const adapter = new PrismaPg(pool);
 const basePrisma = new PrismaClient({ 
   adapter,
