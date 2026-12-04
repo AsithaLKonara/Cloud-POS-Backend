@@ -6,6 +6,11 @@ on:
       - main
       - master
       - SaaS-migration
+  pull_request:
+    branches:
+      - main
+      - master
+      - SaaS-migration
   workflow_dispatch:
 
 concurrency:
@@ -13,8 +18,83 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  quality-gates:
+    name: Typecheck, Unit/Integration Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pos_ci
+          POSTGRES_PASSWORD: pos_ci_password
+          POSTGRES_DB: oil_pos_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U pos_ci -d oil_pos_ci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://pos_ci:pos_ci_password@localhost:5432/oil_pos_ci?schema=public
+      REDIS_URL: redis://localhost:6379
+      VAULT_MASTER_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client & Apply Migrations
+        run: |
+          npx prisma generate
+          npx prisma migrate deploy
+
+      - name: TypeScript Verification
+        run: npx tsc --noEmit
+
+      - name: Generate Ephemeral CI JWT Keys & Run Jest Suite
+        run: |
+          node -e "
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+              modulusLength: 2048,
+              publicKeyEncoding: { type: 'spki', format: 'pem' },
+              privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+            });
+            fs.appendFileSync(process.env.GITHUB_ENV, 'JWT_PRIVATE_KEY=' + Buffer.from(privateKey).toString('base64') + '\n');
+            fs.appendFileSync(process.env.GITHUB_ENV, 'JWT_PUBLIC_KEY=' + Buffer.from(publicKey).toString('base64') + '\n');
+          "
+          npm test
+
+      - name: Verify Production TypeScript Build
+        run: npm run build
+
   deploy:
     name: Deploy Backend to VPS
+    needs: quality-gates
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

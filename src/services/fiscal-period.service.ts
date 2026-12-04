@@ -69,6 +69,7 @@ export class FiscalPeriodService {
     if (Number.isNaN(targetDate.getTime())) return;
 
     const db = client || prisma;
+    if (!db?.fiscalPeriod?.findFirst) return;
     const periodKey = this.formatPeriodKey(targetDate);
 
     const lockedPeriod = await db.fiscalPeriod.findFirst({

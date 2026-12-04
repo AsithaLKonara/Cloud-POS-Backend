@@ -1,13 +1,125 @@
 import { WhatsAppWebhookService } from '../services/whatsapp-webhook.service';
 import prisma from '../config/prisma';
+import { TenantIntegrationService } from '../services/tenant-integration.service';
+import { WhatsAppAgentToolsService } from '../services/whatsapp-agent-tools.service';
+import { AiRagService } from '../services/ai-rag.service';
+
+jest.mock('../config/prisma', () => {
+  const db: any = {
+    tenantIntegrationCredential: { findFirst: jest.fn() },
+    tenant: { findUnique: jest.fn() },
+    customer: { findFirst: jest.fn(), create: jest.fn() },
+    whatsAppMessage: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
+  };
+  return { __esModule: true, default: db };
+});
+
+jest.mock('../services/tenant-integration.service', () => ({
+  TenantIntegrationService: {
+    getTenantIntegrations: jest.fn(),
+  },
+}));
+
+jest.mock('../services/whatsapp-agent-tools.service', () => ({
+  WhatsAppAgentToolsService: {
+    simulateAgentConversation: jest.fn(),
+  },
+}));
+
+jest.mock('../services/ai-rag.service', () => ({
+  AiRagService: {
+    answerQuestion: jest.fn(),
+  },
+}));
 
 describe('WhatsApp Webhook & Interactive Conversational Engine', () => {
-  jest.setTimeout(30000);
-
   const testTenantId = 'c9731788-2234-4734-ab77-295f6c561bef';
   const testPhoneId = '1048592019482';
   const testWabaId = '1029482019482';
   const customerPhone = '94770001122';
+
+  const mockedPrisma = prisma as any;
+  let storedCustomers: any[] = [];
+  let storedMessages: any[] = [];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    storedCustomers = [];
+    storedMessages = [];
+
+    (TenantIntegrationService.getTenantIntegrations as jest.Mock).mockResolvedValue({
+      messaging: {
+        whatsapp: {
+          enabled: true,
+          environment: 'SANDBOX',
+          phoneNumberId: testPhoneId,
+          wabaId: testWabaId,
+        },
+      },
+    });
+    (WhatsAppAgentToolsService.simulateAgentConversation as jest.Mock).mockResolvedValue({
+      answer: 'We are open Monday through Saturday from 9:00 AM to 8:00 PM.',
+      toolCallsExecuted: [],
+    });
+    (AiRagService.answerQuestion as jest.Mock).mockResolvedValue({
+      answer: 'Our retail showroom is open 9:00 AM to 8:00 PM daily.',
+    });
+
+    mockedPrisma.tenantIntegrationCredential.findFirst.mockResolvedValue({
+      tenantId: testTenantId,
+      category: 'MESSAGING_WHATSAPP',
+      accountIdentifier: testPhoneId,
+    });
+    mockedPrisma.tenant.findUnique.mockResolvedValue({
+      id: testTenantId,
+      name: 'XONIT Flagship',
+    });
+    mockedPrisma.customer.findFirst.mockImplementation(async ({ where }: any) => {
+      const needle = where?.phone?.contains || '';
+      return storedCustomers.find((c) => c.tenantId === where?.tenantId && c.phone.includes(needle)) || null;
+    });
+    mockedPrisma.customer.create.mockImplementation(async ({ data }: any) => {
+      const created = {
+        id: `cust-${storedCustomers.length + 1}`,
+        tenantId: data.tenant?.connect?.id || testTenantId,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        phone: data.phone,
+        customerType: data.customerType,
+      };
+      storedCustomers.push(created);
+      return created;
+    });
+    mockedPrisma.whatsAppMessage.create.mockImplementation(async ({ data }: any) => {
+      const record = {
+        id: `wa-msg-${storedMessages.length + 1}`,
+        createdAt: new Date(Date.now() + storedMessages.length),
+        ...data,
+      };
+      storedMessages.push(record);
+      return record;
+    });
+    mockedPrisma.whatsAppMessage.findMany.mockImplementation(async ({ where }: any) => {
+      return storedMessages
+        .filter((m) => m.tenantId === where?.tenantId && m.phone === where?.phone)
+        .slice(-10)
+        .reverse();
+    });
+    mockedPrisma.whatsAppMessage.findFirst.mockImplementation(async ({ where }: any) => {
+      const matches = storedMessages.filter((m) => {
+        if (where?.tenantId && m.tenantId !== where.tenantId) return false;
+        if (where?.phone && m.phone !== where.phone) return false;
+        if (where?.direction && m.direction !== where.direction) return false;
+        if (where?.content?.contains && !String(m.content || '').includes(where.content.contains)) return false;
+        return true;
+      });
+      return matches[matches.length - 1] || null;
+    });
+  });
+
+  afterAll(() => {
+    jest.restoreAllMocks();
+  });
 
   describe('Meta Webhook Subscription Handshake', () => {
     it('should verify challenge when mode=subscribe and verify_token matches', () => {
@@ -73,13 +185,11 @@ describe('WhatsApp Webhook & Interactive Conversational Engine', () => {
 
       await WhatsAppWebhookService.processInboundPayload(inboundPayload);
 
-      // Verify customer record created or matched
       const customer = await (prisma as any).customer.findFirst({
         where: { tenantId: testTenantId, phone: { contains: customerPhone.slice(-9) } },
       });
       expect(customer).toBeTruthy();
 
-      // Verify inbound message logged
       const inboundMsg = await (prisma as any).whatsAppMessage.findFirst({
         where: {
           tenantId: testTenantId,
@@ -91,7 +201,6 @@ describe('WhatsApp Webhook & Interactive Conversational Engine', () => {
       expect(inboundMsg).toBeTruthy();
       expect(inboundMsg.content).toContain('store business hours');
 
-      // Verify outbound reply logged
       const outboundReply = await (prisma as any).whatsAppMessage.findFirst({
         where: {
           tenantId: testTenantId,
@@ -149,7 +258,6 @@ describe('WhatsApp Webhook & Interactive Conversational Engine', () => {
 
       await WhatsAppWebhookService.processInboundPayload(buttonPayload);
 
-      // Verify outbound message contains payment link
       const paymentMsg = await (prisma as any).whatsAppMessage.findFirst({
         where: {
           tenantId: testTenantId,

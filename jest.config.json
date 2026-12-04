@@ -12,5 +12,6 @@
     }]
   },
   "clearMocks": true,
-  "resetMocks": true
+  "resetMocks": true,
+  "testTimeout": 30000
 }
