@@ -436,7 +436,7 @@ model InventoryBatch {
 
 model User {
   id                String             @id @default(uuid())
-  email             String             @unique
+  email             String
   password          String
   name              String?
   tenantId          String?
@@ -462,6 +462,8 @@ model User {
   createdCannedResponses SupportCannedResponse[]
   supportActivityLogs    SupportTicketActivityLog[]
 
+  @@unique([email, tenantId])
+  @@index([email])
   @@index([tenantId])
 }
 

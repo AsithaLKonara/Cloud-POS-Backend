@@ -302,8 +302,8 @@ export class RoleService {
 
       if (superAdminRole) {
         const adminEmail = "admin@seramaaduwen.lk";
-        const existingAdmin = await prisma.user.findUnique({
-          where: { email: adminEmail },
+        const existingAdmin = await prisma.user.findFirst({
+          where: { email: adminEmail, tenantId: null },
         });
 
         if (!existingAdmin) {
@@ -644,15 +644,18 @@ export class RoleService {
     branchId?: string | null;
     status?: string;
     roleIds?: string[];
+    tenantId?: string | null;
   }) {
     const email = data.email.trim().toLowerCase();
+    const ctx = requestContext.getStore();
+    const targetTenantId = data.tenantId !== undefined ? data.tenantId : (ctx?.tenantId ?? null);
 
-    const existing = await prisma.user.findUnique({
-      where: { email },
+    const existing = await prisma.user.findFirst({
+      where: { email, tenantId: targetTenantId },
     });
 
     if (existing) {
-      throw new AppError("A user with this email address already exists.", 400);
+      throw new AppError("A user with this email address already exists in this workspace.", 400);
     }
 
     const passwordToHash = data.password || "SeramaaduwenStaff@2026";
@@ -666,6 +669,7 @@ export class RoleService {
         name: data.name || email.split("@")[0],
         phone: data.phone || null,
         branchId: data.branchId || null,
+        tenantId: targetTenantId,
         status: data.status || "ACTIVE",
       },
     });

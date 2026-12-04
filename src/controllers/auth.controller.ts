@@ -23,7 +23,7 @@ const setTokenCookies = (req: Request, res: Response, accessToken: string, refre
 export class AuthController {
   static async register(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const { email, password, fullName, name, businessName, businessType, birthday, phone } = req.body;
+      const { email, password, fullName, name, businessName, businessType, birthday, phone, tenantId: bodyTenantId, tenantSlug: bodyTenantSlug } = req.body;
 
       if (!email || !password) {
         res.status(400).json({
@@ -57,6 +57,8 @@ export class AuthController {
         birthday,
         phone,
         fingerprint,
+        tenantId: (req as any).tenantId || bodyTenantId || null,
+        tenantSlug: (req as any).tenantSlug || bodyTenantSlug || null,
       });
 
       setTokenCookies(req, res, result.accessToken, result.refreshToken);
@@ -76,7 +78,7 @@ export class AuthController {
     const ip = (forwarded ? forwarded.split(',')[0]?.trim() : undefined) ||
                req.socket?.remoteAddress || 'unknown';
     try {
-      const { email, password } = req.body;
+      const { email, password, tenantId: bodyTenantId, tenantSlug: bodyTenantSlug } = req.body;
 
       if (!email || !password) {
         res.status(400).json({
@@ -89,7 +91,13 @@ export class AuthController {
       const userAgent = (req.headers['user-agent'] as string) || 'unknown';
       const fingerprint = generateFingerprint(ip, userAgent);
 
-      const result = await AuthService.loginUser({ email, password, fingerprint });
+      const result = await AuthService.loginUser({
+        email,
+        password,
+        fingerprint,
+        tenantId: (req as any).tenantId || bodyTenantId || null,
+        tenantSlug: (req as any).tenantSlug || bodyTenantSlug || null,
+      });
 
       // Clear failure counters on successful login
       try {
@@ -239,12 +247,15 @@ export class AuthController {
 
   static async forgotPassword(req: Request, res: Response, next: NextFunction) {
     try {
-      const { email } = req.body;
+      const { email, tenantId: bodyTenantId, tenantSlug: bodyTenantSlug } = req.body;
       if (!email) {
         res.status(400).json({ success: false, message: "Email is required." });
         return;
       }
-      const result = await AuthService.forgotPassword(email);
+      const result = await AuthService.forgotPassword(email, {
+        tenantId: (req as any).tenantId || bodyTenantId || null,
+        tenantSlug: (req as any).tenantSlug || bodyTenantSlug || null,
+      });
       res.status(200).json({
         success: true,
         message: result.message,

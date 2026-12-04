@@ -35,7 +35,7 @@ async function main() {
   const hashedPassword = await bcrypt.hash('Password123!', salt);
 
   for (const u of usersData) {
-    let user = await prisma.user.findUnique({ where: { email: u.email } });
+    let user = await prisma.user.findFirst({ where: { email: u.email, tenantId: null } });
     
     if (!user) {
       user = await prisma.user.create({
@@ -49,7 +49,7 @@ async function main() {
     } else {
       console.log(`User already exists: ${u.email}, updating password...`);
       user = await prisma.user.update({
-        where: { email: u.email },
+        where: { id: user.id },
         data: { password: hashedPassword }
       });
     }

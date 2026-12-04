@@ -184,14 +184,6 @@ export class TenantService {
     }
 
     const adminEmail = input.adminUser.email.toLowerCase().trim();
-    if (typeof (prisma as any).user?.findUnique === 'function') {
-      const existingUser = await (prisma as any).user.findUnique({
-        where: { email: adminEmail },
-      });
-      if (existingUser) {
-        throw new Error(`A user with email "${adminEmail}" already exists. Please choose a distinct email address for the tenant administrator.`);
-      }
-    }
 
     // Determine unique slug
     let baseSlug = input.slug ? this.slugify(input.slug) : this.slugify(input.name);

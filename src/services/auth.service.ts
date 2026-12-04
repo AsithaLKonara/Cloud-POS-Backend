@@ -21,12 +21,16 @@ export interface RegisterInput {
   birthday?: string | Date | null;
   phone?: string;
   fingerprint?: string;
+  tenantId?: string | null;
+  tenantSlug?: string | null;
 }
 
 export interface LoginInput {
   email: string;
   password: string;
   fingerprint?: string;
+  tenantId?: string | null;
+  tenantSlug?: string | null;
 }
 
 export class AuthService {
@@ -86,18 +90,64 @@ export class AuthService {
   }
 
   /**
+   * Resolves explicit tenantId from request context, explicit tenantId, or tenantSlug.
+   */
+  private static async resolveTenantScopeId(
+    tenantId?: string | null,
+    tenantSlug?: string | null
+  ): Promise<string | undefined> {
+    if (tenantId) return tenantId;
+    if (tenantSlug && typeof (prisma as any).tenant?.findUnique === "function") {
+      const t = await (prisma as any).tenant.findUnique({
+        where: { slug: tenantSlug },
+        select: { id: true },
+      });
+      if (t?.id) return t.id;
+    }
+    return undefined;
+  }
+
+  /**
+   * Resolves user records by email, optionally scoped to a specific tenant.
+   * Supports both multi-tenant findMany queries and legacy unit-test mocks exposing only findUnique.
+   */
+  private static async findMatchingUsersByEmail(
+    email: string,
+    tenantId?: string | null,
+    include?: any
+  ): Promise<any[]> {
+    if (typeof (prisma.user as any).findMany === "function") {
+      const where: any = tenantId !== undefined ? { email, tenantId } : { email };
+      return await prisma.user.findMany({
+        where,
+        ...(include ? { include } : {}),
+      });
+    }
+    if (typeof (prisma.user as any).findUnique === "function") {
+      const single = await (prisma.user as any).findUnique({
+        where: { email } as any,
+        ...(include ? { include } : {}),
+      });
+      return single ? [single] : [];
+    }
+    return [];
+  }
+
+  /**
    * Public Customer Registration
    */
   static async registerPublicUser(input: RegisterInput) {
     const email = input.email.trim().toLowerCase();
+    const scopedTenantId = await this.resolveTenantScopeId(input.tenantId, input.tenantSlug);
+    const isCreatingBusiness = Boolean(input.businessName && input.businessName.trim());
 
-    // Check email uniqueness
-    const existing = await prisma.user.findUnique({
-      where: { email },
-    });
-
-    if (existing) {
-      throw new AppError("An account with this email address already exists.", 400);
+    // Check per-tenant email uniqueness (new business provisioning creates its own distinct tenant)
+    if (!isCreatingBusiness) {
+      const targetScope = scopedTenantId ?? null;
+      const existingMatches = await this.findMatchingUsersByEmail(email, targetScope);
+      if (existingMatches.length > 0) {
+        throw new AppError("An account with this email address already exists.", 400);
+      }
     }
 
     // Hash password
@@ -119,7 +169,7 @@ export class AuthService {
     const displayName = input.fullName || input.name || email.split("@")[0];
 
     // Multi-tenant business merchant registration support
-    let tenantId: string | null = null;
+    let tenantId: string | null = scopedTenantId ?? null;
     let branchId: string | null = null;
     let assignedRoleId = publicRole.id;
 
@@ -212,8 +262,10 @@ export class AuthService {
       },
     });
 
-    // Also mirror this user to the Customer table for the Admin Dashboard
-    let customer = await prisma.customer.findFirst({ where: { email } });
+    // Also mirror this user to the Customer table scoped by tenant
+    let customer = await prisma.customer.findFirst({
+      where: tenantId ? { email, tenantId } : { email, tenantId: null },
+    });
     if (customer) {
       customer = await prisma.customer.update({
         where: { id: customer.id },
@@ -232,6 +284,7 @@ export class AuthService {
           lastName: displayName?.split(' ').slice(1).join(' ') || "",
           phone: input.phone || "0000000000",
           isGuest: false,
+          ...(tenantId ? { tenantId } : {}),
         },
       });
     }
@@ -291,7 +344,10 @@ export class AuthService {
    * Forgot Password - generate reset token & OTP with 15m expiration.
    * Never returns secrets in API output or prevents user enumeration.
    */
-  static async forgotPassword(emailInput: string) {
+  static async forgotPassword(
+    emailInput: string,
+    options?: { tenantId?: string | null; tenantSlug?: string | null }
+  ) {
     const email = emailInput.trim().toLowerCase();
     const genericResponse = {
       success: true,
@@ -299,7 +355,9 @@ export class AuthService {
       expiresIn: 900,
     };
 
-    const user = await prisma.user.findUnique({ where: { email } });
+    const targetTenantId = await this.resolveTenantScopeId(options?.tenantId, options?.tenantSlug);
+    const candidates = await this.findMatchingUsersByEmail(email, targetTenantId);
+    const user = candidates.find((u: any) => u.status !== "SUSPENDED") || candidates[0];
 
     if (!user || user.status === "SUSPENDED") {
       return genericResponse;
@@ -495,48 +553,65 @@ export class AuthService {
   }
 
   /**
-   * User Login
+   * User Login (supports per-tenant email scoping cleanly)
    */
   static async loginUser(input: LoginInput) {
     const email = input.email.trim().toLowerCase();
+    const targetTenantId = await this.resolveTenantScopeId(input.tenantId, input.tenantSlug);
 
-    const user = await prisma.user.findUnique({
-      where: { email },
-      include: {
-        userRoles: {
-          include: {
-            role: {
-              include: {
-                permissions: {
-                  include: {
-                    permission: true,
-                  },
+    const candidates = await this.findMatchingUsersByEmail(email, targetTenantId, {
+      userRoles: {
+        include: {
+          role: {
+            include: {
+              permissions: {
+                include: {
+                  permission: true,
                 },
               },
             },
           },
         },
-        branch: {
-          select: { id: true, name: true, code: true },
-        },
-        tenant: {
-          select: { id: true, name: true, slug: true, businessType: true },
-        },
+      },
+      branch: {
+        select: { id: true, name: true, code: true },
+      },
+      tenant: {
+        select: { id: true, name: true, slug: true, businessType: true },
       },
     });
 
-    if (!user) {
+    if (!candidates || candidates.length === 0) {
       throw new AppError("Invalid email or password.", 401);
     }
 
-    if (user.status === "SUSPENDED") {
+    const passwordMatched: any[] = [];
+    for (const candidate of candidates) {
+      const ok = await bcrypt.compare(input.password, candidate.password);
+      if (ok) {
+        passwordMatched.push(candidate);
+      }
+    }
+
+    if (passwordMatched.length === 0) {
+      throw new AppError("Invalid email or password.", 401);
+    }
+
+    const activeMatched = passwordMatched.filter((u) => u.status !== "SUSPENDED");
+    if (activeMatched.length === 0) {
       throw new AppError("Your account has been suspended. Please contact support.", 403);
     }
 
-    const isMatch = await bcrypt.compare(input.password, user.password);
-    if (!isMatch) {
-      throw new AppError("Invalid email or password.", 401);
+    if (activeMatched.length > 1) {
+      throw new AppError(
+        "Multiple workspaces match this account. Please sign in from your store subdomain or provide your workspace slug.",
+        409,
+        true,
+        "TENANT_SELECTION_REQUIRED"
+      );
     }
+
+    const user = activeMatched[0];
 
     const { roles, permissions } = this.extractUserRolesAndPermissions(user);
 

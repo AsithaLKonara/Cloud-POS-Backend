@@ -70,22 +70,47 @@ const TENANT_SCOPED_MODELS = new Set([
   'StocktakeSession',
   'PosHeldCart',
   'Role',
+  'User',
+  'WhatsAppMessage',
+  'ProductSerial',
+  'WarrantyClaim',
+  'SupportTicket',
 ]);
 
 const CHILD_RELATION_SCOPING: Record<string, string> = {
   ProductVariant: 'product',
   InventoryItem: 'branch',
+  InventoryTransaction: 'branch',
   CustomerCreditLedger: 'customer',
+  Address: 'customer',
   PaymentTransaction: 'order',
   ReturnRequest: 'order',
   ReturnItem: 'returnRequest',
   OrderItem: 'order',
   CartItem: 'cart',
   LoyaltyAccount: 'customer',
+  LoyaltyTransaction: 'account',
   JournalEntryLine: 'journalEntry',
   BillOfMaterialItem: 'bom',
   StocktakeItem: 'session',
+  PurchaseOrderItem: 'purchaseOrder',
+  WishlistItem: 'product',
+  Review: 'product',
+  WarrantyClaimLog: 'claim',
+  SupportTicketMessage: 'ticket',
+  SupportTicketAttachment: 'ticket',
+  SupportTicketActivityLog: 'ticket',
+  WebhookDeliveryLog: 'endpoint',
+  RefreshToken: 'user',
+  UserRole: 'user',
 };
+
+const CHILD_MODELS_SKIP_UNIQUE_SCOPING = new Set([
+  'ReturnItem',
+  'CartItem',
+  'LoyaltyTransaction',
+  'CollectionProduct',
+]);
 
 /**
  * Global Prisma Extension for Multi-Tenancy & Row-Level Security (RLS)
@@ -144,8 +169,8 @@ const prisma = basePrisma.$extends({
           }
         }
 
-        // Auto-scope Cart: allows guest carts (customerId = null) while scoping customer carts to tenant
-        if (model === 'Cart' && currentTenantId && !isPlatformAdmin) {
+        // Auto-scope Cart & Wishlist: allows guest records (customerId = null) while scoping customer records to tenant
+        if ((model === 'Cart' || model === 'Wishlist') && currentTenantId && !isPlatformAdmin) {
           args = args || {};
           if (['findFirst', 'findMany', 'findUnique', 'count', 'aggregate', 'groupBy'].includes(operation)) {
             if (args.where?.customerId) {
@@ -209,7 +234,9 @@ const prisma = basePrisma.$extends({
                   }
                 : model === 'CartItem'
                   ? { variant: { product: { tenantId: currentTenantId } } }
-                  : { [relField]: { tenantId: currentTenantId } };
+                  : model === 'LoyaltyTransaction'
+                    ? { account: { customer: { tenantId: currentTenantId } } }
+                    : { [relField]: { tenantId: currentTenantId } };
 
           if (['findFirst', 'findMany', 'count', 'aggregate', 'groupBy', 'updateMany', 'deleteMany'].includes(operation)) {
             // Compose with AND so existing nested relation filters (e.g. order: { payments: { none: ... } }) are never overwritten
@@ -221,7 +248,7 @@ const prisma = basePrisma.$extends({
               args.where = tenantRelFilter;
             }
           } else if (['findUnique', 'update', 'delete'].includes(operation)) {
-            if (model !== 'ReturnItem' && model !== 'CartItem') {
+            if (!CHILD_MODELS_SKIP_UNIQUE_SCOPING.has(model)) {
               args.where = {
                 ...args.where,
                 [relField]: {

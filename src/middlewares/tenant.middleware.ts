@@ -1,10 +1,30 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { requestContext } from '../context/RequestContext';
+import { verifyAccessToken, JWTPayload } from '../utils/jwt';
 
 export interface TenantRequest extends Request {
   tenantId?: string | null;
   tenantSlug?: string | null;
+}
+
+/**
+ * Safely decodes and verifies an access token during pre-auth tenantMiddleware so
+ * tenantId and isPlatformAdmin are known before downstream route-level guards run.
+ */
+function resolveEarlyJwtUser(req: Request): JWTPayload | undefined {
+  const authHeader = req.headers.authorization;
+  const token =
+    req.cookies?.laural_access_token ||
+    (authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null);
+
+  if (!token) return undefined;
+
+  try {
+    return verifyAccessToken(token);
+  } catch {
+    return undefined;
+  }
 }
 
 export function extractSubdomainFromHost(host?: string | null): string | null {
@@ -41,7 +61,7 @@ export function extractSubdomainFromHost(host?: string | null): string | null {
  */
 export async function tenantMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const user = (req as any).user;
+    const user = (req as any).user || resolveEarlyJwtUser(req);
     const headerTenantId = req.headers['x-tenant-id'] as string | undefined;
     const headerTenantSlug = req.headers['x-tenant-slug'] as string | undefined;
 
@@ -122,15 +142,29 @@ export async function tenantMiddleware(req: Request, res: Response, next: NextFu
     (req as any).tenantId = resolvedTenantId;
     (req as any).tenantSlug = resolvedTenantSlug;
 
-    // Attach to current RequestContext if already running, or pass along
+    // Attach to current RequestContext if active, otherwise establish a tenant-scoped RequestContext
     const currentStore = requestContext.getStore();
     if (currentStore) {
       currentStore.tenantId = resolvedTenantId;
       currentStore.tenantSlug = resolvedTenantSlug;
       currentStore.isPlatformAdmin = isPlatformAdmin || false;
+      next();
+      return;
     }
 
-    next();
+    const isTenantAdmin = user?.roles?.some((r: string) => ['ADMIN', 'SUPER_ADMIN', 'Super Admin', 'Admin'].includes(r)) || false;
+    requestContext.run(
+      {
+        userId: user?.userId || null,
+        role: isPlatformAdmin ? 'PLATFORM_ADMIN' : isTenantAdmin ? 'ADMIN' : user ? 'USER' : 'GUEST',
+        isAdmin: isTenantAdmin || isPlatformAdmin || false,
+        isPlatformAdmin: isPlatformAdmin || false,
+        tenantId: resolvedTenantId,
+        tenantSlug: resolvedTenantSlug,
+        branchId: isTenantAdmin || isPlatformAdmin ? null : user?.branchId || null,
+      },
+      () => next()
+    );
   } catch (error) {
     next(error);
   }
