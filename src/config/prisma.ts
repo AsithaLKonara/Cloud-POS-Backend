@@ -56,7 +56,6 @@ const TENANT_SCOPED_MODELS = new Set([
   'PurchaseOrder',
   'StockTransfer',
   'InventoryBatch',
-  'Setting',
   'SystemErrorLog',
   'TenantIntegrationCredential',
   'TenantApiKey',

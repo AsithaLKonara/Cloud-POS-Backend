@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticateApiKey } from '../../middlewares/api-key.middleware';
+import { requirePlanFeature } from '../../middlewares/featureGuard.middleware';
 import catalogRoutes from './catalog.routes';
 import customerRoutes from './customer.routes';
 import orderRoutes from './order.routes';
@@ -33,10 +34,10 @@ router.use((req, res, next) => {
 // Unauthenticated gateway callbacks (PayHere server-to-server IPN)
 router.use('/payments', paymentRoutes);
 
-// Protected Headless endpoints requiring X-Client-Id and X-Api-Key
-router.use('/catalog', authenticateApiKey, catalogRoutes);
-router.use('/auth', authenticateApiKey, customerRoutes);
-router.use('/orders', authenticateApiKey, orderRoutes);
-router.use('/checkout', authenticateApiKey, orderRoutes);
+// Protected Headless endpoints requiring X-Client-Id and X-Api-Key + active HEADLESS_DEVELOPER_API feature
+router.use('/catalog', authenticateApiKey, requirePlanFeature('HEADLESS_DEVELOPER_API'), catalogRoutes);
+router.use('/auth', authenticateApiKey, requirePlanFeature('HEADLESS_DEVELOPER_API'), customerRoutes);
+router.use('/orders', authenticateApiKey, requirePlanFeature('HEADLESS_DEVELOPER_API'), orderRoutes);
+router.use('/checkout', authenticateApiKey, requirePlanFeature('HEADLESS_DEVELOPER_API'), orderRoutes);
 
 export default router;

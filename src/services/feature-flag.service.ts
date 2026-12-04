@@ -1,4 +1,5 @@
 import prisma from '../config/prisma';
+import { requestContext } from '../context/RequestContext';
 
 export interface FeatureDefinition {
   key: string;
@@ -7,6 +8,33 @@ export interface FeatureDefinition {
   category: 'AI & Automation' | 'Developer & APIs' | 'Fintech & Payments' | 'Enterprise ERP' | 'Supply Chain' | 'Hospitality' | 'Hardware & POS' | 'Communications';
   minTier: 'STARTER' | 'GROWTH' | 'ENTERPRISE';
   defaultEnabled: boolean;
+}
+
+/**
+ * Legacy route/matrix feature names mapped onto canonical FEATURE_CATALOG keys.
+ */
+export const FEATURE_KEY_ALIASES: Record<string, string> = {
+  DOUBLE_ENTRY_GL: 'ERP_GENERAL_LEDGER',
+  ACCOUNTS_PAYABLE: 'ERP_GENERAL_LEDGER',
+  ACCOUNTS_RECEIVABLE: 'ERP_GENERAL_LEDGER',
+  CYCLE_COUNT: 'ADVANCED_STOCKTAKING',
+  INTER_BRANCH_TRANSFER: 'MULTI_BRANCH_TRANSFER',
+  DINING_TABLES: 'RESTAURANT_KOT_TABLES',
+  SPLIT_BILLS: 'RESTAURANT_KOT_TABLES',
+  THERMAL_PRINTING: 'BARCODE_THERMAL_PRINT',
+};
+
+export const CORE_STARTER_BASELINE_FEATURES = new Set([
+  'POS_SALES',
+  'BASIC_INVENTORY',
+  'REPORTS_BASIC',
+  'CUSTOMER_CREDIT',
+  'INTEGRATIONS_LOCAL',
+]);
+
+export function resolveCanonicalFeatureKey(rawKey: string): string {
+  const normalized = String(rawKey || '').trim().toUpperCase();
+  return FEATURE_KEY_ALIASES[normalized] || normalized;
 }
 
 export const FEATURE_CATALOG: FeatureDefinition[] = [
@@ -90,6 +118,14 @@ export const FEATURE_CATALOG: FeatureDefinition[] = [
     minTier: 'STARTER',
     defaultEnabled: true,
   },
+  {
+    key: 'RECIPE_BOM',
+    name: 'Bill of Materials & Recipes',
+    description: 'Automated multi-ingredient manufacturing recipes and POS BOM stock deductions',
+    category: 'Enterprise ERP',
+    minTier: 'GROWTH',
+    defaultEnabled: true,
+  },
 ];
 
 const TIER_LEVELS: Record<string, number> = {
@@ -106,11 +142,20 @@ export class FeatureFlagService {
    * Get all global feature flags with their current platform status
    */
   static async getAllGlobalFlags() {
-    const settings = await prisma.setting.findMany({
-      where: {
-        group: 'feature_flags',
-      },
-    });
+    let settings: Array<{ key: string; value: string }> = [];
+    if (typeof (prisma as any).setting?.findMany === 'function') {
+      const store = requestContext.getStore();
+      const runGlobalRead = () =>
+        prisma.setting.findMany({
+          where: {
+            group: 'feature_flags',
+          },
+        });
+
+      settings = store
+        ? await requestContext.run({ ...store, isPlatformAdmin: true, tenantId: null }, runGlobalRead)
+        : await runGlobalRead();
+    }
 
     const settingsMap = new Map<string, string>();
     for (const s of settings) {
@@ -194,6 +239,7 @@ export class FeatureFlagService {
         id: true,
         name: true,
         slug: true,
+        status: true,
         subscriptionTier: true,
         settings: true,
       },
@@ -265,6 +311,7 @@ export class FeatureFlagService {
         id: tenant.id,
         name: tenant.name,
         slug: tenant.slug,
+        status: tenant.status || 'ACTIVE',
         subscriptionTier: tenant.subscriptionTier,
       },
       entitlements,
@@ -333,12 +380,61 @@ export class FeatureFlagService {
   }
 
   /**
+   * Evaluates authoritative feature access for a tenant across:
+   * 1) Global SuperAdmin kill switches, 2) Per-tenant overrides, 3) Subscription tier matrix.
+   */
+  static async evaluateFeatureAccess(tenantId: string, rawFeatureKey: string): Promise<{
+    allowed: boolean;
+    canonicalKey: string;
+    tier: string;
+    tenantStatus: string;
+    source: 'GLOBAL_DISABLED' | 'OVERRIDE_ENABLED' | 'OVERRIDE_DISABLED' | 'TIER_INCLUDED' | 'TIER_EXCLUDED' | 'BASELINE';
+    reason: string;
+  }> {
+    const canonicalKey = resolveCanonicalFeatureKey(rawFeatureKey);
+    const entitlements = await this.getTenantEntitlements(tenantId);
+    const tier = (entitlements.tenant.subscriptionTier || 'STARTER').toUpperCase();
+    const tenantStatus = String((entitlements.tenant as any).status || 'ACTIVE').toUpperCase();
+
+    const item = entitlements.entitlements.find((e) => e.key === canonicalKey);
+    if (item) {
+      return {
+        allowed: item.effective,
+        canonicalKey,
+        tier,
+        tenantStatus,
+        source: item.source,
+        reason: item.reason,
+      };
+    }
+
+    if (CORE_STARTER_BASELINE_FEATURES.has(canonicalKey)) {
+      return {
+        allowed: true,
+        canonicalKey,
+        tier,
+        tenantStatus,
+        source: 'BASELINE',
+        reason: 'Core POS baseline feature',
+      };
+    }
+
+    return {
+      allowed: false,
+      canonicalKey,
+      tier,
+      tenantStatus,
+      source: 'TIER_EXCLUDED',
+      reason: `Feature [${canonicalKey}] is not enabled in FEATURE_CATALOG.`,
+    };
+  }
+
+  /**
    * Check if a specific feature is currently available to a tenant
    */
   static async isFeatureAllowed(tenantId: string, featureKey: string): Promise<boolean> {
-    const entitlements = await this.getTenantEntitlements(tenantId);
-    const item = entitlements.entitlements.find((e) => e.key === featureKey);
-    return item?.effective ?? false;
+    const res = await this.evaluateFeatureAccess(tenantId, featureKey);
+    return res.allowed;
   }
 }
 

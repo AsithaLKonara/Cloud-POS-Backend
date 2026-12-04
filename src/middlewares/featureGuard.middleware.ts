@@ -1,43 +1,55 @@
 import { Request, Response, NextFunction } from 'express';
-import prisma from '../config/prisma';
+import { FeatureFlagService } from '../services/feature-flag.service';
 
 export const PLAN_FEATURE_MATRIX: Record<string, string[]> = {
-  // Features allowed per subscription tier
+  // Reference features allowed per subscription tier (canonical entitlements enforced by FeatureFlagService)
   STARTER: [
     'POS_SALES',
     'THERMAL_PRINTING',
+    'BARCODE_THERMAL_PRINT',
     'BASIC_INVENTORY',
     'REPORTS_BASIC',
   ],
   GROWTH: [
     'POS_SALES',
     'THERMAL_PRINTING',
+    'BARCODE_THERMAL_PRINT',
     'BASIC_INVENTORY',
     'REPORTS_BASIC',
     'INTER_BRANCH_TRANSFER',
+    'MULTI_BRANCH_TRANSFER',
     'DINING_TABLES',
+    'RESTAURANT_KOT_TABLES',
     'SPLIT_BILLS',
     'CUSTOMER_CREDIT',
     'RECIPE_BOM',
     'DOUBLE_ENTRY_GL',
+    'ERP_GENERAL_LEDGER',
     'ACCOUNTS_PAYABLE',
     'ACCOUNTS_RECEIVABLE',
     'CYCLE_COUNT',
+    'ADVANCED_STOCKTAKING',
+    'KOKO_PAYMENT_GATEWAY',
+    'LANKA_QR_PAYMENT',
+    'SMS_OTP_GATEWAY',
     'INTEGRATIONS_LOCAL',
   ],
   ENTERPRISE: [
-    '*', // All features
+    '*', // All features (subject to SuperAdmin global kill-switches and explicit overrides)
   ],
 };
 
 /**
- * Middleware factory to guard route access based on tenant's SaaS subscription tier
+ * Middleware factory enforcing live SuperAdmin global kill-switches, per-tenant feature overrides,
+ * and subscription tier entitlements via FeatureFlagService. Fails closed on errors.
  */
 export function requirePlanFeature(featureKey: string) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const user = (req as any).user;
-      const isPlatformAdmin = user?.roles?.some((r: string) => ['SUPER_PLATFORM_ADMIN', 'PLATFORM_ADMIN', 'SUPER_ADMIN', 'Super Admin'].includes(r));
+      const isPlatformAdmin = user?.roles?.some((r: string) =>
+        ['SUPER_PLATFORM_ADMIN', 'PLATFORM_ADMIN', 'SUPER_ADMIN', 'Super Admin'].includes(r)
+      );
 
       // Platform admins bypass feature guards
       if (isPlatformAdmin) {
@@ -49,41 +61,43 @@ export function requirePlanFeature(featureKey: string) {
         return next();
       }
 
-      const tenant = await (prisma as any).tenant.findUnique({
-        where: { id: tenantId },
-        select: { id: true, subscriptionTier: true, status: true }
-      });
+      const evalResult = await FeatureFlagService.evaluateFeatureAccess(tenantId, featureKey);
 
-      if (!tenant) {
-        res.status(404).json({ success: false, message: 'Tenant not found.' });
+      if (evalResult.tenantStatus === 'SUSPENDED' || evalResult.tenantStatus === 'CANCELLED') {
+        res.status(403).json({
+          success: false,
+          message: `Tenant subscription is ${evalResult.tenantStatus.toLowerCase()}.`,
+        });
         return;
       }
 
-      if (tenant.status === 'SUSPENDED') {
-        res.status(403).json({ success: false, message: 'Tenant subscription is suspended.' });
-        return;
-      }
-
-      const tier = (tenant.subscriptionTier || 'STARTER').toUpperCase();
-      const allowedFeatures: string[] = PLAN_FEATURE_MATRIX[tier] || PLAN_FEATURE_MATRIX['STARTER'] || [];
-
-      const hasAccess = allowedFeatures.includes('*') || allowedFeatures.includes(featureKey);
-
-      if (!hasAccess) {
+      if (!evalResult.allowed) {
         res.status(403).json({
           success: false,
           code: 'FEATURE_NOT_PERMITTED',
-          message: `Feature [${featureKey}] is not available on your current plan (${tier}). Upgrade your subscription to unlock this feature.`,
+          message: evalResult.reason
+            ? `Feature [${evalResult.canonicalKey}] blocked: ${evalResult.reason}`
+            : `Feature [${evalResult.canonicalKey}] is not available on your current plan (${evalResult.tier}).`,
           requiredFeature: featureKey,
-          currentTier: tier
+          canonicalFeature: evalResult.canonicalKey,
+          source: evalResult.source,
+          currentTier: evalResult.tier,
         });
         return;
       }
 
       next();
     } catch (err: any) {
+      if (err?.message === 'Tenant not found') {
+        res.status(404).json({ success: false, message: 'Tenant not found.' });
+        return;
+      }
       console.error('Feature guard error:', err);
-      next();
+      res.status(503).json({
+        success: false,
+        code: 'FEATURE_GUARD_UNAVAILABLE',
+        message: 'Unable to verify feature entitlement right now.',
+      });
     }
   };
 }
