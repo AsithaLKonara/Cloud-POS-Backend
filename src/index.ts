@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 import cookieParser from "cookie-parser";
 import compression from "compression";
 import { logger } from "./utils/logger";
+import { reportErrorToObservability } from "./utils/observability.util";
 import { errorHandler, AppError } from "./middlewares/errorHandler";
 import { globalApiLimiter } from "./middlewares/rateLimiter.middleware";
 import { csrfMiddleware } from "./middlewares/csrf.middleware";
@@ -237,5 +238,20 @@ app.listen(PORT as number, '0.0.0.0', async () => {
     );
   }
 });
+
+if (process.env.NODE_ENV !== 'test') {
+  process.on('unhandledRejection', (reason: any) => {
+    const err = reason instanceof Error ? reason : new Error(String(reason));
+    logger.error('[Process] Unhandled Promise Rejection:', err);
+    reportErrorToObservability(err, { fatal: false, errorCode: 'UNHANDLED_REJECTION' }).catch(() => {});
+  });
+
+  process.on('uncaughtException', (err: Error) => {
+    logger.error('[Process] Uncaught Exception:', err);
+    reportErrorToObservability(err, { fatal: true, errorCode: 'UNCAUGHT_EXCEPTION' })
+      .catch(() => {})
+      .finally(() => process.exit(1));
+  });
+}
 
 export default app;

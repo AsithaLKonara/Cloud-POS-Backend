@@ -5,6 +5,7 @@ import { generateAccessToken } from '../utils/jwt';
 import { AuthService } from './auth.service';
 import { SubscriptionService, DEFAULT_PLANS, PlanConfig } from './subscription.service';
 import { SystemMonitorService } from './system-monitor.service';
+import { InfrastructureReadinessReport } from '../utils/observability.util';
 
 export interface PlatformKPIs {
   totalTenants: number;
@@ -88,6 +89,7 @@ export interface ClusterTelemetry {
   }>;
   uptimeSeconds: number;
   uptimeFormatted?: string;
+  infrastructureReadiness?: InfrastructureReadinessReport;
 }
 
 export interface MonthlyAnalyticsSeriesItem {
@@ -776,6 +778,7 @@ export class SuperAdminService {
       ],
       uptimeSeconds: vps.uptimeSeconds,
       uptimeFormatted: vps.uptimeFormatted,
+      infrastructureReadiness: vps.infrastructureReadiness,
     };
   }
 

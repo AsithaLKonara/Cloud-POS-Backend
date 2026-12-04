@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { logger } from "../utils/logger";
 import prisma from "../config/prisma";
 import { requestContext } from "../context/RequestContext";
+import { reportErrorToObservability } from "../utils/observability.util";
 
 export class AppError extends Error {
   public readonly statusCode: number;
@@ -159,6 +160,17 @@ export const errorHandler = (
         logger.warn("Failed to record error log to database", { error: dbErr });
       }
     })();
+  }
+
+  if (statusCode >= 500) {
+    reportErrorToObservability(err, {
+      statusCode,
+      method: req.method,
+      path: req.originalUrl,
+      tenantId,
+      userId,
+      errorCode,
+    }).catch(() => {});
   }
 
   res.status(statusCode).json({

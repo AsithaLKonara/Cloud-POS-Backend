@@ -3,6 +3,7 @@ import fs from 'fs';
 import prisma from '../config/prisma';
 import { redisClient } from '../config/redis';
 import { logger } from '../utils/logger';
+import { getInfrastructureReadiness, InfrastructureReadinessReport } from '../utils/observability.util';
 
 export interface VpsTelemetry {
   timestamp: string;
@@ -46,6 +47,7 @@ export interface VpsTelemetry {
     message: string;
     timestamp: string;
   }>;
+  infrastructureReadiness?: InfrastructureReadinessReport;
 }
 
 export class SystemMonitorService {
@@ -199,6 +201,18 @@ export class SystemMonitorService {
       });
     }
 
+    const infrastructureReadiness = getInfrastructureReadiness();
+    for (const check of infrastructureReadiness.checks) {
+      if (check.status === 'MISSING') {
+        alerts.push({
+          severity: 'WARNING',
+          title: `Missing Infrastructure Config: ${check.label}`,
+          message: `${check.detail} (${check.envHints.join(', ')})`,
+          timestamp: nowIso,
+        });
+      }
+    }
+
     return {
       timestamp: nowIso,
       uptimeSeconds: uptimeSec,
@@ -225,6 +239,7 @@ export class SystemMonitorService {
       database: dbResult,
       redis: redisResult,
       alerts,
+      infrastructureReadiness,
     };
   }
 
