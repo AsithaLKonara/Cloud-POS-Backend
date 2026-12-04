@@ -1232,6 +1232,26 @@ model JournalEntry {
   @@index([date])
 }
 
+model FiscalPeriod {
+  id            String    @id @default(uuid())
+  tenantId      String?
+  periodKey     String    // e.g. "2026-11"
+  label         String
+  startDate     DateTime
+  endDate       DateTime
+  status        String    @default("LOCKED") // OPEN, LOCKED
+  lockedById    String?
+  lockedByEmail String?
+  lockedAt      DateTime?
+  reopenedAt    DateTime?
+  notes         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([tenantId, periodKey])
+  @@index([tenantId, status, startDate, endDate])
+}
+
 model JournalEntryLine {
   id             String         @id @default(uuid())
   journalEntryId String

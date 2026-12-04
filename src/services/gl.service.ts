@@ -1,5 +1,6 @@
 import prisma from '../config/prisma';
 import { SequenceService } from './sequence.service';
+import { FiscalPeriodService } from './fiscal-period.service';
 
 export interface AccountTemplate {
   code: string;
@@ -79,6 +80,9 @@ export class GeneralLedgerService {
   }, client?: any) {
     const db = client || prisma;
     const tenantId = data.tenantId || null;
+    const postingDate = data.date || new Date();
+
+    await FiscalPeriodService.assertDateOpen(tenantId, postingDate, db);
 
     if (!data.lines || data.lines.length < 2) {
       throw new Error('A journal entry requires at least 2 lines (debit and credit).');

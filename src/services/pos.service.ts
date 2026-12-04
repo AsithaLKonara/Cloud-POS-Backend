@@ -3,6 +3,8 @@ import prisma from '../config/prisma';
 import { SequenceService } from './sequence.service';
 import { BillOfMaterialsService } from './bom.service';
 import { GeneralLedgerService } from './gl.service';
+import { AccountingPostingService } from './accounting-posting.service';
+import { FiscalPeriodLockedError } from './fiscal-period.service';
 
 export const posService = {
   async openSession(data: { branchId: string; terminalId: string; userId: string; openingFloat: number }) {
@@ -731,17 +733,19 @@ export const posService = {
 
       // 6. Post Double-Entry GL Journal Entry
       try {
-        const tenderAccount = data.paymentMethod.toUpperCase() === 'CASH' ? '1010' : '1020';
-        await GeneralLedgerService.postJournalEntry({
+        await AccountingPostingService.postOrderSaleJournal({
+          id: order.id,
+          orderNumber: order.orderNumber,
           tenantId: branch.tenantId,
-          reference: order.orderNumber,
-          description: `POS Sale #${order.orderNumber} via ${data.paymentMethod}`,
-          lines: [
-            { accountCode: tenderAccount, debit: calculatedTotal, credit: 0, description: 'POS Settlement Tender' },
-            { accountCode: '4000', debit: 0, credit: calculatedTotal, description: 'POS Sales Revenue' }
-          ]
+          type: 'POS',
+          paymentMethod: data.paymentMethod,
+          paymentStatus: isKoko ? 'PENDING' : 'PAID',
+          total: calculatedTotal,
+          tax: calculatedTax,
+          createdAt: order.createdAt
         }, tx);
       } catch (glErr) {
+        if (glErr instanceof FiscalPeriodLockedError) throw glErr;
         // Non-blocking if GL is optional
       }
       

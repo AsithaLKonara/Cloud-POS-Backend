@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { expenseService } from '../services/expense.service';
+import { FiscalPeriodLockedError } from '../services/fiscal-period.service';
 
 export class ExpenseController {
   async getExpenses(req: Request, res: Response) {
@@ -39,7 +40,8 @@ export class ExpenseController {
 
       res.status(201).json(result);
     } catch (error: any) {
-      res.status(400).json({ error: error.message || 'Failed to create expense' });
+      const status = error instanceof FiscalPeriodLockedError ? 423 : 400;
+      res.status(status).json({ error: error.message || 'Failed to create expense' });
     }
   }
 
@@ -53,7 +55,8 @@ export class ExpenseController {
       await expenseService.deleteExpense(id);
       res.status(200).json({ message: 'Expense deleted successfully' });
     } catch (error: any) {
-      res.status(400).json({ error: error.message || 'Failed to delete expense' });
+      const status = error instanceof FiscalPeriodLockedError ? 423 : 400;
+      res.status(status).json({ error: error.message || 'Failed to delete expense' });
     }
   }
 

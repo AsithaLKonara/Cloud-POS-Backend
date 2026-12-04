@@ -63,6 +63,7 @@ const TENANT_SCOPED_MODELS = new Set([
   'OrderSequence',
   'ChartOfAccount',
   'JournalEntry',
+  'FiscalPeriod',
   'VendorBill',
   'SalesInvoice',
   'BillOfMaterials',

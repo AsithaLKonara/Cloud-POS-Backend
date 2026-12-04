@@ -12,6 +12,10 @@ router.get('/gl/journals', authenticateJWT, requirePermission('reports:view_fina
 router.post('/gl/journals', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('DOUBLE_ENTRY_GL'), erpController.postJournalEntry);
 router.get('/gl/trial-balance', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('DOUBLE_ENTRY_GL'), erpController.getTrialBalance);
 router.get('/gl/balance-sheet', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('DOUBLE_ENTRY_GL'), erpController.getBalanceSheet);
+router.get('/gl/fiscal-periods', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('DOUBLE_ENTRY_GL'), erpController.listFiscalPeriods);
+router.post('/gl/fiscal-periods/lock', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('DOUBLE_ENTRY_GL'), erpController.lockFiscalPeriod);
+router.post('/gl/fiscal-periods/unlock', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('DOUBLE_ENTRY_GL'), erpController.unlockFiscalPeriod);
+router.get('/tax/vat-sscl-report', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('DOUBLE_ENTRY_GL'), erpController.getVatSsclReport);
 
 // Accounts Payable (AP)
 router.post('/ap/bills', authenticateJWT, requirePermission('reports:view_financial'), requirePlanFeature('ACCOUNTS_PAYABLE'), erpController.createVendorBill);

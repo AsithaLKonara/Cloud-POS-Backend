@@ -6,6 +6,8 @@ import { inventoryService } from './inventory.service';
 import { loyaltyService } from './loyalty.service';
 import { NotificationService } from './notification.service';
 import { BillOfMaterialsService } from './bom.service';
+import { AccountingPostingService } from './accounting-posting.service';
+import { FiscalPeriodLockedError, FiscalPeriodService } from './fiscal-period.service';
 
 export interface QuickDispatchPayload {
   customer: {
@@ -224,6 +226,14 @@ export const orderService = {
         }
       });
 
+      if (paymentStatus === 'PAID') {
+        try {
+          await AccountingPostingService.postOrderSaleJournal(order, tx);
+        } catch (glErr) {
+          if (glErr instanceof FiscalPeriodLockedError) throw glErr;
+        }
+      }
+
       // Trigger Notification
       try {
         await NotificationService.createInternal(
@@ -420,6 +430,14 @@ export const orderService = {
       }
     });
 
+    if (dataToUpdate.paymentStatus === 'PAID') {
+      try {
+        await AccountingPostingService.postOrderSaleJournal(order);
+      } catch (glErr) {
+        if (glErr instanceof FiscalPeriodLockedError) throw glErr;
+      }
+    }
+
     if (status === 'DELIVERED') {
       try {
         await loyaltyService.creditPointsForOrder(order.id);
@@ -451,6 +469,8 @@ export const orderService = {
 
     if (!order) throw new Error("Order not found");
     if (order.status === 'CANCELLED') throw new Error("Order already cancelled");
+
+    await FiscalPeriodService.assertDateOpen(order.tenantId, new Date());
 
     // Ensure initial Paid transaction exists before logging the reversal
     if (order.payments.length === 0 && order.total > 0) {
@@ -514,6 +534,12 @@ export const orderService = {
           }
         }).catch(() => {});
       }
+
+      try {
+        await AccountingPostingService.postOrderRefundJournal(order, order.total, order.paymentMethod);
+      } catch (glErr) {
+        if (glErr instanceof FiscalPeriodLockedError) throw glErr;
+      }
     }
 
     // Restore stock
@@ -541,6 +567,8 @@ export const orderService = {
     });
 
     if (!order) throw new Error("Order not found");
+
+    await FiscalPeriodService.assertDateOpen(order.tenantId, new Date());
 
     // Ensure initial Paid transaction exists before recording partial refund
     if (order.payments.length === 0 && order.total > 0) {
@@ -628,6 +656,17 @@ export const orderService = {
           }
         }
       }).catch(() => {});
+
+      try {
+        await AccountingPostingService.postOrderRefundJournal(
+          updatedOrder,
+          refundTotal,
+          gw,
+          `PARTIAL-REF-${updatedOrder.orderNumber}`
+        );
+      } catch (glErr) {
+        if (glErr instanceof FiscalPeriodLockedError) throw glErr;
+      }
     }
 
     return updatedOrder;

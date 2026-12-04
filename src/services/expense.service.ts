@@ -1,4 +1,6 @@
 import prisma from '../config/prisma';
+import { FiscalPeriodLockedError, FiscalPeriodService } from './fiscal-period.service';
+import { AccountingPostingService } from './accounting-posting.service';
 
 export interface CreateExpenseDTO {
   branchId: string;
@@ -71,26 +73,67 @@ export const expenseService = {
     if (!data.title) throw new Error('Expense title is required');
     if (data.amount === undefined || data.amount <= 0) throw new Error('Valid expense amount is required');
 
-    return await prisma.branchExpense.create({
-      data: {
-        branchId: data.branchId,
-        category: (data.category || 'OTHER').toUpperCase(),
-        title: data.title,
-        amount: data.amount,
-        date: data.date ? new Date(data.date) : new Date(),
-        notes: data.notes,
-        receiptUrl: data.receiptUrl,
-        createdById: data.createdById
-      },
-      include: {
-        branch: {
-          select: { id: true, name: true, code: true }
+    const expenseDate = data.date ? new Date(data.date) : new Date();
+
+    return await prisma.$transaction(async (tx) => {
+      const branch = await tx.branch.findUnique({
+        where: { id: data.branchId },
+        select: { id: true, tenantId: true }
+      });
+      const tenantId = branch?.tenantId || null;
+
+      await FiscalPeriodService.assertDateOpen(tenantId, expenseDate, tx);
+
+      const expense = await tx.branchExpense.create({
+        data: {
+          branchId: data.branchId,
+          tenantId,
+          category: (data.category || 'OTHER').toUpperCase(),
+          title: data.title,
+          amount: data.amount,
+          date: expenseDate,
+          notes: data.notes,
+          receiptUrl: data.receiptUrl,
+          createdById: data.createdById
+        },
+        include: {
+          branch: {
+            select: { id: true, name: true, code: true }
+          }
         }
+      });
+
+      try {
+        await AccountingPostingService.postBranchExpenseJournal(
+          {
+            id: expense.id,
+            tenantId,
+            category: expense.category,
+            title: expense.title,
+            amount: expense.amount,
+            date: expense.date
+          },
+          tx
+        );
+      } catch (err) {
+        if (err instanceof FiscalPeriodLockedError) throw err;
+        console.warn('[Expense GL] Non-fatal GL posting skip:', err);
       }
+
+      return expense;
     });
   },
 
   async deleteExpense(id: string) {
+    const existing = await prisma.branchExpense.findUnique({
+      where: { id },
+      include: { branch: { select: { tenantId: true } } }
+    });
+    if (!existing) throw new Error('Expense record not found');
+
+    const tenantId = existing.tenantId || existing.branch?.tenantId || null;
+    await FiscalPeriodService.assertDateOpen(tenantId, existing.date);
+
     return await prisma.branchExpense.delete({
       where: { id }
     });

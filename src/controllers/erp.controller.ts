@@ -6,6 +6,8 @@ import { AccountsReceivableService } from '../services/ar.service';
 import { BillOfMaterialsService } from '../services/bom.service';
 import { StocktakingService } from '../services/stocktaking.service';
 import { WhatsAppService } from '../services/whatsapp.service';
+import { FiscalPeriodLockedError, FiscalPeriodService } from '../services/fiscal-period.service';
+import { TaxReportService } from '../services/tax-report.service';
 
 function getTenantId(req: Request): string | undefined {
   const explicit =
@@ -55,7 +57,8 @@ export const postJournalEntry = async (req: Request, res: Response) => {
     });
     res.status(201).json(entry);
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    const status = err instanceof FiscalPeriodLockedError ? 423 : 400;
+    res.status(status).json({ error: err.message, ...(err instanceof FiscalPeriodLockedError ? { code: err.code } : {}) });
   }
 };
 
@@ -348,5 +351,63 @@ export const getStocktakeSession = async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+};
+
+// ----------------- Fiscal Period Locks -----------------
+export const listFiscalPeriods = async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const periods = await FiscalPeriodService.listPeriods(tenantId);
+    res.json(periods);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+export const lockFiscalPeriod = async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context required' });
+    const period = await FiscalPeriodService.lockPeriod(tenantId, {
+      ...req.body,
+      lockedById: (req as any).user?.id,
+      lockedByEmail: (req as any).user?.email,
+    });
+    res.status(201).json(period);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+};
+
+export const unlockFiscalPeriod = async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context required' });
+    const { periodKey, id, notes } = req.body;
+    const target = id || periodKey;
+    if (!target) return res.status(400).json({ error: 'periodKey or id is required' });
+    const period = await FiscalPeriodService.unlockPeriod(tenantId, target, notes);
+    res.json(period);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+};
+
+// ----------------- Tax / VAT / SSCL Filing Report -----------------
+export const getVatSsclReport = async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { startDate, endDate, vatRate, ssclRate } = req.query;
+    const report = await TaxReportService.generateVatSsclReport({
+      tenantId,
+      startDate: startDate as string | undefined,
+      endDate: endDate as string | undefined,
+      vatRate: vatRate !== undefined ? Number(vatRate) : undefined,
+      ssclRate: ssclRate !== undefined ? Number(ssclRate) : undefined,
+    });
+    res.json(report);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 };

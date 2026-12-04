@@ -1,6 +1,8 @@
 import prisma from '../config/prisma';
 import { requestContext } from '../context/RequestContext';
 import { inventoryService } from './inventory.service';
+import { AccountingPostingService } from './accounting-posting.service';
+import { FiscalPeriodLockedError, FiscalPeriodService } from './fiscal-period.service';
 
 export const returnService = {
   verifyOrderForReturn: async (orderNumber: string, email: string) => {
@@ -447,8 +449,12 @@ export const returnService = {
       }
     }
 
-    // 3. If refunded, update order status and create PaymentTransaction refund record
+    // 3. If refunded, enforce fiscal period open, update order status and create PaymentTransaction + GL reversal
     if (status === 'REFUNDED' && updated.orderId) {
+      const existingOrder = await prisma.order.findUnique({ where: { id: updated.orderId } });
+      if (existingOrder) {
+        await FiscalPeriodService.assertDateOpen(existingOrder.tenantId, new Date());
+      }
       const order = await prisma.order.update({
         where: { id: updated.orderId },
         data: { paymentStatus: 'REFUNDED' },
@@ -470,6 +476,17 @@ export const returnService = {
             status: 'Refunded',
           },
         }).catch(() => {});
+
+        try {
+          await AccountingPostingService.postOrderRefundJournal(
+            order,
+            refundAmt,
+            order.paymentMethod || 'CASH',
+            `RMA-${updated.rmaId}`
+          );
+        } catch (glErr) {
+          if (glErr instanceof FiscalPeriodLockedError) throw glErr;
+        }
       }
     }
 

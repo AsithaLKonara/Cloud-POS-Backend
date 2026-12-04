@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { assertProductionIntegration, isMockFallbackAllowed } from '../utils/production-guard.util';
+import { AccountingPostingService } from './accounting-posting.service';
+import { FiscalPeriodLockedError } from './fiscal-period.service';
 
 export const paymentService = {
   async initiatePayment(orderId: string, method: string) {
@@ -131,10 +133,15 @@ export const paymentService = {
       }
 
       if (verification.status === 'SUCCESS') {
-        await prisma.order.update({
+        const paidOrder = await prisma.order.update({
           where: { id: order.id },
           data: { paymentStatus: 'PAID', status: 'PROCESSING' }
         });
+        try {
+          await AccountingPostingService.postOrderSaleJournal(paidOrder);
+        } catch (glErr) {
+          if (glErr instanceof FiscalPeriodLockedError) throw glErr;
+        }
       } else if (verification.status === 'FAILED' || verification.status === 'FAILURE') {
         await prisma.order.update({
           where: { id: order.id },
@@ -232,14 +239,18 @@ export const paymentService = {
     }
 
     if (payload.status === 'SUCCESS') {
-      await prisma.order.update({
+      const paidOrder = await prisma.order.update({
         where: { id: order.id },
         data: {
           paymentStatus: 'PAID',
           status: 'PROCESSING'
         }
       });
-      // Additional logic here: notify user, etc.
+      try {
+        await AccountingPostingService.postOrderSaleJournal(paidOrder);
+      } catch (glErr) {
+        if (glErr instanceof FiscalPeriodLockedError) throw glErr;
+      }
     } else if (payload.status === 'FAILED') {
       await prisma.order.update({
         where: { id: order.id },
