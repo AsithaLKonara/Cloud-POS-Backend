@@ -21,6 +21,7 @@ const excludedRoutes = [
   '/api/v1/payments/webhook',
   '/api/v1/inventory/shipping/webhook',
   '/api/v1/integrations/whatsapp/webhook',
+  '/api/v1/subscriptions/webhook',
   '/api/v1/headless',
 ];
 

@@ -120,8 +120,21 @@ app.use('/api/v1/headless', cors(HEADLESS_CORS_OPTIONS));
 app.use(cors(APP_CORS_OPTIONS));
 
 app.use(cookieParser());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(
+  express.json({
+    verify: (req: any, _res, buf) => {
+      if (buf && buf.length > 0) req.rawBody = buf.toString('utf8');
+    },
+  })
+);
+app.use(
+  express.urlencoded({
+    extended: true,
+    verify: (req: any, _res, buf) => {
+      if (buf && buf.length > 0) req.rawBody = buf.toString('utf8');
+    },
+  })
+);
 
 // Static uploads bucket
 const UPLOADS_PATH = path.join(process.cwd(), 'uploads');

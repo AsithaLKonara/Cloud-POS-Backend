@@ -43,7 +43,7 @@ export class SubscriptionController {
   async assignPlan(req: Request, res: Response): Promise<void> {
     try {
       const tenantId = req.params.tenantId as string;
-      const { planKey, billingCycle = 'MONTHLY', customPriceLkr } = req.body;
+      const { planKey, billingCycle = 'MONTHLY', customPriceLkr, taxRate } = req.body;
       if (!planKey) {
         res.status(400).json({ success: false, message: 'planKey is required.' });
         return;
@@ -52,6 +52,7 @@ export class SubscriptionController {
         planKey: planKey.toUpperCase(),
         billingCycle,
         customMonthlyPriceLkr: customPriceLkr,
+        ...(typeof taxRate === 'number' ? { taxRate } : {}),
       });
       res.status(200).json({ success: true, message: `Tenant assigned to plan ${planKey}`, data: result });
     } catch (err: any) {
@@ -76,6 +77,50 @@ export class SubscriptionController {
       res.status(200).json({ success: true, message: 'Subscription activated', data: result });
     } catch (err: any) {
       res.status(400).json({ success: false, message: err.message || 'Failed to activate subscription' });
+    }
+  }
+
+  async initiateCheckout(req: Request, res: Response): Promise<void> {
+    try {
+      const tenantId = req.params.tenantId as string;
+      const { planKey, billingCycle = 'MONTHLY', provider = 'PAYHERE', taxRate, returnUrl, cancelUrl } = req.body;
+      if (!planKey) {
+        res.status(400).json({ success: false, message: 'planKey is required.' });
+        return;
+      }
+      const result = await SubscriptionService.initiateCheckout(tenantId, {
+        planKey: String(planKey).toUpperCase() as any,
+        billingCycle,
+        provider,
+        taxRate: typeof taxRate === 'number' ? taxRate : undefined,
+        returnUrl,
+        cancelUrl,
+      });
+      res.status(200).json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(err?.statusCode || 400).json({ success: false, message: err.message || 'Failed to initiate subscription checkout' });
+    }
+  }
+
+  async handleWebhook(req: Request, res: Response): Promise<void> {
+    try {
+      const provider = req.params.provider as string;
+      const signatureHeader = (req.headers['stripe-signature'] as string) || undefined;
+      const rawBody = (req as any).rawBody as string | undefined;
+      const result = await SubscriptionService.handleBillingWebhook(provider, req.body, rawBody, signatureHeader);
+      res.status(200).json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(err?.statusCode || 400).json({ success: false, message: err.message || 'Webhook processing failed' });
+    }
+  }
+
+  async getTenantInvoices(req: Request, res: Response): Promise<void> {
+    try {
+      const tenantId = req.params.tenantId as string;
+      const result = await SubscriptionService.getTenantInvoices(tenantId);
+      res.status(200).json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(404).json({ success: false, message: err.message || 'Failed to fetch invoices' });
     }
   }
 

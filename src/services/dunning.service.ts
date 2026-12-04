@@ -334,6 +334,28 @@ export class DunningService {
           logger.warn(`Tenant [${tenant.name}] suspended by automated dunning (${Math.round(overdueMs / 86400000)} days overdue).`);
           suspended.push(tenant.id);
         } else {
+          const billingRetry = settings.billingRetry || {};
+          const nextRetryAtMs = billingRetry.nextRetryAt ? new Date(billingRetry.nextRetryAt).getTime() : 0;
+          const retryCount = Number(billingRetry.retryCount) || 0;
+          const maxRetries = Number(billingRetry.maxRetries) || 3;
+
+          if (retryCount < maxRetries && (!nextRetryAtMs || nextRetryAtMs <= now)) {
+            await prisma.tenant.update({
+              where: { id: tenant.id },
+              data: {
+                settings: {
+                  ...settings,
+                  billingRetry: {
+                    ...billingRetry,
+                    retryCount: retryCount + 1,
+                    maxRetries,
+                    lastAttemptAt: new Date(now).toISOString(),
+                    nextRetryAt: new Date(now + 24 * 60 * 60 * 1000).toISOString(),
+                  },
+                },
+              },
+            });
+          }
           inGracePeriod.push(tenant.id);
         }
       }
