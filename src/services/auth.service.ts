@@ -6,6 +6,7 @@ import { redisClient } from "../config/redis";
 import { logger } from "../utils/logger";
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from "../utils/jwt";
 import { AppError } from "../middlewares/errorHandler";
+import { requestContext } from "../context/RequestContext";
 import { validatePasswordStrength } from "../utils/password.util";
 import { loyaltyService } from "./loyalty.service";
 import { EmailService } from "./email.service";
@@ -116,21 +117,30 @@ export class AuthService {
     tenantId?: string | null,
     include?: any
   ): Promise<any[]> {
-    if (typeof (prisma.user as any).findMany === "function") {
-      const where: any = tenantId !== undefined ? { email, tenantId } : { email };
-      return await prisma.user.findMany({
-        where,
-        ...(include ? { include } : {}),
-      });
+    const runQuery = async () => {
+      if (typeof (prisma.user as any).findMany === "function") {
+        const where: any = tenantId !== undefined ? { email, tenantId } : { email };
+        return await prisma.user.findMany({
+          where,
+          ...(include ? { include } : {}),
+        });
+      }
+      if (typeof (prisma.user as any).findUnique === "function") {
+        const single = await (prisma.user as any).findUnique({
+          where: { email } as any,
+          ...(include ? { include } : {}),
+        });
+        return single ? [single] : [];
+      }
+      return [];
+    };
+
+    // During unscoped global login (e.g. Platform SuperAdmin), ignore any stale x-tenant-id header in RLS store
+    const store = requestContext.getStore();
+    if (store && tenantId === undefined) {
+      return requestContext.run({ ...store, isPlatformAdmin: true, tenantId: null }, runQuery);
     }
-    if (typeof (prisma.user as any).findUnique === "function") {
-      const single = await (prisma.user as any).findUnique({
-        where: { email } as any,
-        ...(include ? { include } : {}),
-      });
-      return single ? [single] : [];
-    }
-    return [];
+    return runQuery();
   }
 
   /**
