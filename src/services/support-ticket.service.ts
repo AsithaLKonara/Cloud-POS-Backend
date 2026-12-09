@@ -2,6 +2,7 @@ import prisma from '../config/prisma';
 import { requestContext } from '../context/RequestContext';
 import { logger } from '../utils/logger';
 import { AppError } from '../middlewares/errorHandler';
+import { PlatformAlertService } from './platform-alert.service';
 import {
   TicketCategory,
   TicketPriority,
@@ -166,6 +167,19 @@ export class SupportTicketService {
     });
 
     logger.info(`[SupportTicket] Created ticket #${ticket.ticketNumber} for tenant ${tenantId}`);
+
+    PlatformAlertService.dispatchAlert('SUPPORT_TICKET', {
+      title: `New Support Ticket #${ticket.ticketNumber} [${ticket.priority}]`,
+      body: `${ticket.subject} (${ticket.category})`,
+      url: '/superadmin?tab=support-tickets',
+      metadata: {
+        ticketId: ticket.id,
+        ticketNumber: ticket.ticketNumber,
+        tenantId,
+        priority: ticket.priority,
+      },
+    }).catch((err) => logger.warn(`[PlatformAlert] SUPPORT_TICKET dispatch warning: ${err?.message}`));
+
     return ticket;
   }
 
@@ -361,6 +375,19 @@ export class SupportTicketService {
 
       return msg;
     });
+
+    if (!isSuperAdmin) {
+      PlatformAlertService.dispatchAlert('TICKET_REPLY', {
+        title: `Tenant Reply on Ticket #${ticket.ticketNumber}`,
+        body: content.trim().slice(0, 140),
+        url: '/superadmin?tab=support-tickets',
+        metadata: {
+          ticketId: ticket.id,
+          ticketNumber: ticket.ticketNumber,
+          tenantId: ticket.tenantId,
+        },
+      }).catch((err) => logger.warn(`[PlatformAlert] TICKET_REPLY dispatch warning: ${err?.message}`));
+    }
 
     return message;
   }

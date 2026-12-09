@@ -102,7 +102,7 @@ export class NotificationService {
       title,
       body,
       url: url || '/',
-      icon: '/icon-192x192.png',
+      icon: '/favicon.png',
       image: imageUrl,
     });
 
@@ -138,6 +138,17 @@ export class NotificationService {
       dispatched: successCount,
       failed: failCount,
     };
+  }
+
+  /**
+   * Unsubscribe a push subscription endpoint
+   */
+  static async unsubscribePush(endpoint: string) {
+    if (!endpoint) return { removed: 0 };
+    const result = await prisma.pushSubscription.deleteMany({
+      where: { endpoint },
+    });
+    return { removed: result.count };
   }
 
   /**

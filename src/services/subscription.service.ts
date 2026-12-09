@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { logger } from '../utils/logger';
+import { PlatformAlertService } from './platform-alert.service';
 
 export type BillingCycle = 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
 export type BillingProvider = 'PAYHERE' | 'STRIPE';
@@ -1296,6 +1297,20 @@ export class SubscriptionService {
     });
 
     logger.info(`Plan request submitted [${entry.id}] (${entry.requestedPlanKey}) from ${entry.name} (${entry.phone})`);
+
+    // Fire-and-forget mobile push / Telegram / SMS / Webhook notification
+    PlatformAlertService.dispatchAlert('PLAN_REQUEST', {
+      title: `New Plan Request: ${entry.requestedPlanKey} (${entry.billingCycle})`,
+      body: `${entry.name}${entry.businessName ? ` · ${entry.businessName}` : ''} | ${entry.phone}${entry.location ? ` | ${entry.location}` : ''}`,
+      url: '/superadmin?tab=plan-requests',
+      metadata: {
+        requestId: entry.id,
+        source: entry.source,
+        requestedPlanKey: entry.requestedPlanKey,
+        phone: entry.phone,
+      },
+    }).catch((err) => logger.warn(`[PlatformAlert] PLAN_REQUEST dispatch warning: ${err?.message}`));
+
     return entry;
   }
 
