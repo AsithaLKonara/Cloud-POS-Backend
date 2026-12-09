@@ -1219,4 +1219,132 @@ export class SubscriptionService {
       inGracePeriod
     };
   }
+
+  /**
+   * Create a plan or live-demo request from either the public landing page or an existing tenant.
+   */
+  static async createPlanRequest(input: {
+    source?: 'LANDING_PAGE' | 'TENANT_UPGRADE';
+    requestedPlanKey: string;
+    billingCycle?: BillingCycle;
+    name: string;
+    businessName?: string;
+    phone: string;
+    email?: string;
+    businessType?: string;
+    location?: string;
+    notes?: string;
+    tenantId?: string;
+  }) {
+    const cleanName = String(input.name || '').trim();
+    const cleanPhone = String(input.phone || '').trim();
+    const cleanPlan = String(input.requestedPlanKey || 'GROWTH').trim().toUpperCase();
+
+    if (!cleanName || !cleanPhone) {
+      throw new Error('Contact name and phone/WhatsApp number are required.');
+    }
+
+    let tenantName: string | undefined;
+    let currentTier: string | undefined;
+    if (input.tenantId) {
+      const tenant = await (prisma as any).tenant.findUnique({
+        where: { id: input.tenantId },
+        select: { id: true, name: true, subscriptionTier: true },
+      });
+      if (!tenant) throw new Error('Tenant not found.');
+      tenantName = tenant.name;
+      currentTier = tenant.subscriptionTier;
+    }
+
+    const setting = await (prisma as any).setting.findUnique({
+      where: { key: 'PLATFORM_PLAN_REQUESTS' },
+    });
+    const list: any[] = setting?.value ? JSON.parse(setting.value) : [];
+
+    const now = new Date().toISOString();
+    const entry = {
+      id: `req-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      source: input.source || (input.tenantId ? 'TENANT_UPGRADE' : 'LANDING_PAGE'),
+      status: 'PENDING',
+      requestedPlanKey: cleanPlan,
+      billingCycle: input.billingCycle || 'MONTHLY',
+      name: cleanName,
+      businessName: String(input.businessName || tenantName || '').trim() || null,
+      phone: cleanPhone,
+      email: input.email ? String(input.email).trim() : null,
+      businessType: input.businessType ? String(input.businessType).trim() : null,
+      location: input.location ? String(input.location).trim() : null,
+      notes: input.notes ? String(input.notes).trim() : null,
+      tenantId: input.tenantId || null,
+      tenantName: tenantName || null,
+      currentTier: currentTier || null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const nextList = [entry, ...list].slice(0, 500);
+    await (prisma as any).setting.upsert({
+      where: { key: 'PLATFORM_PLAN_REQUESTS' },
+      update: { value: JSON.stringify(nextList), group: 'platform_plan_requests' },
+      create: {
+        key: 'PLATFORM_PLAN_REQUESTS',
+        value: JSON.stringify(nextList),
+        type: 'json',
+        group: 'platform_plan_requests',
+        description: 'Incoming SaaS plan & demo requests for SuperAdmin triage',
+      },
+    });
+
+    logger.info(`Plan request submitted [${entry.id}] (${entry.requestedPlanKey}) from ${entry.name} (${entry.phone})`);
+    return entry;
+  }
+
+  /**
+   * Super Admin: List all incoming plan & demo requests newest first.
+   */
+  static async getPlanRequests() {
+    const setting = await (prisma as any).setting.findUnique({
+      where: { key: 'PLATFORM_PLAN_REQUESTS' },
+    });
+    const list: any[] = setting?.value ? JSON.parse(setting.value) : [];
+    return list;
+  }
+
+  /**
+   * Super Admin: Update a plan request's workflow status.
+   */
+  static async updatePlanRequestStatus(
+    requestId: string,
+    status: 'PENDING' | 'CONTACTED' | 'APPROVED' | 'DISMISSED',
+    adminNote?: string
+  ) {
+    const setting = await (prisma as any).setting.findUnique({
+      where: { key: 'PLATFORM_PLAN_REQUESTS' },
+    });
+    const list: any[] = setting?.value ? JSON.parse(setting.value) : [];
+    const idx = list.findIndex((r) => r.id === requestId);
+    if (idx === -1) {
+      throw new Error(`Plan request ${requestId} not found.`);
+    }
+
+    list[idx] = {
+      ...list[idx],
+      status,
+      ...(adminNote !== undefined ? { adminNote } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+
+    await (prisma as any).setting.upsert({
+      where: { key: 'PLATFORM_PLAN_REQUESTS' },
+      update: { value: JSON.stringify(list), group: 'platform_plan_requests' },
+      create: {
+        key: 'PLATFORM_PLAN_REQUESTS',
+        value: JSON.stringify(list),
+        type: 'json',
+        group: 'platform_plan_requests',
+      },
+    });
+
+    return list[idx];
+  }
 }

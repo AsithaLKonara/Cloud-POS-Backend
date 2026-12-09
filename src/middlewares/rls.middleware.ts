@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { requestContext } from '../context/RequestContext';
+import { isPlatformOperator } from './auth.middleware';
 
 /**
  * Middleware to initialize the AsyncLocalStorage context for Row-Level Security (RLS).
@@ -10,8 +11,8 @@ import { requestContext } from '../context/RequestContext';
  */
 export const rlsMiddleware = (req: Request, res: Response, next: NextFunction) => {
   const user = (req as any).user; // Set by authenticateJWT
-  const isPlatformAdmin = user?.roles?.some((r: string) => ['SUPER_PLATFORM_ADMIN', 'PLATFORM_ADMIN'].includes(r)) || false;
-  const isTenantAdmin = user?.roles?.some((r: string) => ['SUPER_ADMIN', 'ADMIN'].includes(r)) || false;
+  const isPlatformAdmin = isPlatformOperator(user);
+  const isTenantAdmin = user?.roles?.some((r: string) => ['SUPER_ADMIN', 'Super Admin', 'ADMIN', 'Admin'].includes(r)) || false;
 
   const headerTenantId = req.headers['x-tenant-id'] as string | undefined;
   const resolvedTenantId = (req as any).tenantId || user?.tenantId || headerTenantId || null;

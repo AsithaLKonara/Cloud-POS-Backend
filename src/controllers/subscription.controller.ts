@@ -133,4 +133,53 @@ export class SubscriptionController {
       res.status(404).json({ success: false, message: err.message || 'Failed to fetch subscription status' });
     }
   }
+
+  async createPublicPlanRequest(req: Request, res: Response): Promise<void> {
+    try {
+      const created = await SubscriptionService.createPlanRequest({
+        ...req.body,
+        source: 'LANDING_PAGE',
+      });
+      res.status(201).json({ success: true, message: 'Plan / demo request submitted', data: created });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err.message || 'Failed to submit request' });
+    }
+  }
+
+  async createTenantPlanRequest(req: Request, res: Response): Promise<void> {
+    try {
+      const tenantId = req.params.tenantId as string;
+      const user = (req as any).user;
+      const created = await SubscriptionService.createPlanRequest({
+        ...req.body,
+        tenantId,
+        source: 'TENANT_UPGRADE',
+        name: req.body?.name || user?.name || user?.email || 'Tenant Admin',
+        email: req.body?.email || user?.email,
+      });
+      res.status(201).json({ success: true, message: 'Plan upgrade request submitted', data: created });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err.message || 'Failed to submit plan request' });
+    }
+  }
+
+  async getPlanRequests(req: Request, res: Response): Promise<void> {
+    try {
+      const requests = await SubscriptionService.getPlanRequests();
+      res.status(200).json({ success: true, data: requests });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message || 'Failed to load plan requests' });
+    }
+  }
+
+  async updatePlanRequestStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const requestId = req.params.requestId as string;
+      const { status, adminNote } = req.body;
+      const updated = await SubscriptionService.updatePlanRequestStatus(requestId, status, adminNote);
+      res.status(200).json({ success: true, data: updated });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err.message || 'Failed to update plan request' });
+    }
+  }
 }
