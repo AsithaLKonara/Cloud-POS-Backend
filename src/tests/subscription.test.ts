@@ -28,7 +28,15 @@ describe('Subscription & Billing Engine in LKR (Task 4)', () => {
 
       const plans = await SubscriptionService.getPlans();
 
-      expect(plans).toHaveLength(3);
+      expect(plans).toHaveLength(4);
+      const essential = plans.find((p) => p.key === 'POS_ESSENTIAL');
+      expect(essential).toBeDefined();
+      expect(essential?.monthlyLkr).toBe(2490);
+      expect(essential?.quarterlyLkr).toBe(6723); // 10% discount
+      expect(essential?.annualLkr).toBe(23904); // 20% discount
+      expect(essential?.maxBranches).toBe(1);
+      expect(essential?.maxUsers).toBe(2);
+
       const starter = plans.find((p) => p.key === 'STARTER');
       expect(starter).toBeDefined();
       expect(starter?.monthlyLkr).toBe(4500);

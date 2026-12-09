@@ -163,11 +163,33 @@ export interface PlanConfig {
 }
 
 export const DEFAULT_PLANS: Record<string, PlanConfig> = {
+  POS_ESSENTIAL: {
+    key: 'POS_ESSENTIAL',
+    name: 'POS Essential',
+    badge: 'Essential POS',
+    description: 'Perfect for small shops and individual retail businesses.',
+    monthlyLkr: 2490,
+    quarterlyLkr: 6723, // 10% off
+    annualLkr: 23904, // 20% off
+    maxBranches: 1,
+    maxUsers: 2,
+    trialDays: 14,
+    features: [
+      '1 Branch',
+      '1–2 Users',
+      'Smart POS & Billing',
+      'Basic Inventory Management',
+      'Sales Reports',
+      'Receipt Printing',
+    ],
+    isActive: true,
+    color: 'blue',
+  },
   STARTER: {
     key: 'STARTER',
     name: 'Starter Business',
     badge: 'Single Outlet',
-    description: 'Essential POS and inventory for individual stores and retail counters.',
+    description: 'Perfect for businesses ready to move beyond basic billing.',
     monthlyLkr: 4500,
     quarterlyLkr: 12150, // 10% off
     annualLkr: 43200, // 20% off
@@ -175,20 +197,21 @@ export const DEFAULT_PLANS: Record<string, PlanConfig> = {
     maxUsers: 2,
     trialDays: 14,
     features: [
-      'Modular Universal POS Terminal',
-      '80mm/58mm Thermal Receipt Printing',
-      'Basic Inventory & Barcodes',
-      'Cash & Card Payment Recording',
-      '14-Day Full Access Trial',
+      '1 Branch',
+      '2 Users',
+      'Complete POS Management',
+      'Inventory & Purchasing',
+      'Accounting Fundamentals',
+      'Customer Management',
     ],
     isActive: true,
-    color: 'blue',
+    color: 'amber',
   },
   GROWTH: {
     key: 'GROWTH',
     name: 'Growth Store',
     badge: 'Most Popular',
-    description: 'Multi-outlet operations with table management, branch transfers and accounting.',
+    description: 'Perfect for growing businesses and multi-branch operations.',
     monthlyLkr: 9500,
     quarterlyLkr: 25650, // 10% off
     annualLkr: 91200, // 20% off
@@ -196,13 +219,13 @@ export const DEFAULT_PLANS: Record<string, PlanConfig> = {
     maxUsers: 10,
     trialDays: 14,
     features: [
-      'Up to 3 Branches & Multi-Branch Allocations',
-      'Inter-Branch Stock Transfers & In-Transit Auditing',
-      'Restaurant Dining Tables & KOT Routing',
-      'Split Bill Engine (N-Way & By Line Item)',
-      'Customer Credit Accounts & Debt Settlement Ledger',
-      'Full GAAP Canonical P&L Reporting',
-      'LankaQR & Local Fintech Gateways',
+      'Up to 3 Branches',
+      '10 Users',
+      'Advanced Inventory & Accounting',
+      'Restaurant KOT & Split Billing',
+      'Credit Ledger',
+      'Payment Gateway Integrations',
+      'Multi-Branch Management',
     ],
     isPopular: true,
     isActive: true,
@@ -212,7 +235,7 @@ export const DEFAULT_PLANS: Record<string, PlanConfig> = {
     key: 'ENTERPRISE',
     name: 'Enterprise Platform',
     badge: 'Unlimited Scale',
-    description: 'High-throughput multi-tenant retail, wholesale, and omnichannel networks.',
+    description: 'Advanced Business Operations for high-throughput multi-branch retail, wholesale, and omnichannel networks.',
     monthlyLkr: 18500,
     quarterlyLkr: 49950, // 10% off
     annualLkr: 177600, // 20% off
@@ -220,14 +243,14 @@ export const DEFAULT_PLANS: Record<string, PlanConfig> = {
     maxUsers: 500,
     trialDays: 14,
     features: [
-      'Unlimited Branches, Outlets & Terminals',
-      'Unlimited Staff Roles & Granular Permissions',
-      'FEFO / FIFO Batch Lot Tracking & Expiry Alerts',
-      'Moving Weighted Average Cost Purchase Orders',
-      'Digital Scale RS-232 Continuous Integration',
-      'Headless Developer API & Storefront Webhooks',
-      'Custom Courier Webhooks (Koombiyo, PromptX, Domex)',
-      '24/7 Priority SLA & Dedicated Hardware Engineer',
+      'Unlimited Branches',
+      'Scalable User Management',
+      'Advanced ERP & Accounting',
+      'Batch & Expiry Tracking',
+      'Headless Web APIs & Webhooks',
+      'Courier Integrations',
+      'Priority Support SLA',
+      'Advanced Business Operations',
     ],
     isActive: true,
     color: 'purple',
@@ -599,7 +622,7 @@ export class SubscriptionService {
   static async initiateCheckout(
     tenantId: string,
     params: {
-      planKey: 'STARTER' | 'GROWTH' | 'ENTERPRISE';
+      planKey: 'POS_ESSENTIAL' | 'STARTER' | 'GROWTH' | 'ENTERPRISE';
       billingCycle: BillingCycle;
       provider: BillingProvider;
       taxRate?: number;
@@ -991,7 +1014,7 @@ export class SubscriptionService {
   static async activateSubscription(
     tenantId: string,
     params: {
-      planKey: 'STARTER' | 'GROWTH' | 'ENTERPRISE';
+      planKey: 'POS_ESSENTIAL' | 'STARTER' | 'GROWTH' | 'ENTERPRISE';
       billingCycle: BillingCycle;
       customMonthlyPriceLkr?: number;
       paymentReference?: string;

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import * as posController from '../controllers/pos.controller';
 import { authenticateJWT, requirePermission } from '../middlewares/auth.middleware';
+import { requirePlanFeature } from '../middlewares/featureGuard.middleware';
 
 const router = Router();
 
@@ -20,18 +21,18 @@ router.get('/vouchers/:code', authenticateJWT, posController.validateVoucher);
 
 // Orders & Bill Splitting
 router.post('/orders', authenticateJWT, requirePermission("pos:sales_mode"), posController.processPosOrder);
-router.post('/orders/:id/split-evenly', authenticateJWT, requirePermission("pos:sales_mode"), posController.splitOrderEvenly);
-router.post('/orders/:id/split-items', authenticateJWT, requirePermission("pos:sales_mode"), posController.splitOrderByItems);
+router.post('/orders/:id/split-evenly', authenticateJWT, requirePermission("pos:sales_mode"), requirePlanFeature('SPLIT_BILLS'), posController.splitOrderEvenly);
+router.post('/orders/:id/split-items', authenticateJWT, requirePermission("pos:sales_mode"), requirePlanFeature('SPLIT_BILLS'), posController.splitOrderByItems);
 router.get('/orders/:id/receipt', authenticateJWT, posController.getOrderReceipt);
 
 // Tables & Service Stations
 router.get('/tables', authenticateJWT, posController.getTables);
-router.post('/tables', authenticateJWT, requirePermission("pos:sales_mode"), posController.createTable);
-router.patch('/tables/:id/status', authenticateJWT, requirePermission("pos:sales_mode"), posController.updateTableStatus);
+router.post('/tables', authenticateJWT, requirePermission("pos:sales_mode"), requirePlanFeature('DINING_TABLES'), posController.createTable);
+router.patch('/tables/:id/status', authenticateJWT, requirePermission("pos:sales_mode"), requirePlanFeature('DINING_TABLES'), posController.updateTableStatus);
 
-// Customer Credit & Garage Debt Settlements
-router.get('/customers/:id/credit', authenticateJWT, posController.getCustomerCreditLedger);
-router.post('/customers/:id/settle-credit', authenticateJWT, requirePermission("pos:sales_mode"), posController.settleCustomerCredit);
+// Customer Credit & Debt Settlements (Growth Store+)
+router.get('/customers/:id/credit', authenticateJWT, requirePlanFeature('CUSTOMER_CREDIT'), posController.getCustomerCreditLedger);
+router.post('/customers/:id/settle-credit', authenticateJWT, requirePermission("pos:sales_mode"), requirePlanFeature('CUSTOMER_CREDIT'), posController.settleCustomerCredit);
 
 // Held / Suspended Carts
 router.post('/carts/hold', authenticateJWT, requirePermission("pos:sales_mode"), posController.holdCart);

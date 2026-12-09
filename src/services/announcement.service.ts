@@ -7,7 +7,7 @@ export interface BroadcastAnnouncement {
   message: string;
   type: 'INFO' | 'MAINTENANCE' | 'CRITICAL_ALERT' | 'NEW_FEATURE';
   targetAudience: 'ALL_TENANTS' | 'TIER_SPECIFIC' | 'BUSINESS_TYPE';
-  targetTier?: 'STARTER' | 'GROWTH' | 'ENTERPRISE';
+  targetTier?: 'POS_ESSENTIAL' | 'STARTER' | 'GROWTH' | 'ENTERPRISE';
   targetBusinessType?: string;
   isSticky: boolean;
   isActive: boolean;

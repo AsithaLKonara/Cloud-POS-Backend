@@ -3,12 +3,26 @@ import { FeatureFlagService } from '../services/feature-flag.service';
 
 export const PLAN_FEATURE_MATRIX: Record<string, string[]> = {
   // Reference features allowed per subscription tier (canonical entitlements enforced by FeatureFlagService)
+  POS_ESSENTIAL: [
+    'POS_SALES',
+    'THERMAL_PRINTING',
+    'BARCODE_THERMAL_PRINT',
+    'BASIC_INVENTORY',
+    'REPORTS_BASIC',
+  ],
   STARTER: [
     'POS_SALES',
     'THERMAL_PRINTING',
     'BARCODE_THERMAL_PRINT',
     'BASIC_INVENTORY',
     'REPORTS_BASIC',
+    'INVENTORY_PURCHASING',
+    'PURCHASE_ORDERS',
+    'SUPPLIERS',
+    'ACCOUNTING_FUNDAMENTALS',
+    'PNL_REPORTING',
+    'EXPENSE_TRACKING',
+    'CUSTOMER_CRM',
   ],
   GROWTH: [
     'POS_SALES',
@@ -16,6 +30,13 @@ export const PLAN_FEATURE_MATRIX: Record<string, string[]> = {
     'BARCODE_THERMAL_PRINT',
     'BASIC_INVENTORY',
     'REPORTS_BASIC',
+    'INVENTORY_PURCHASING',
+    'PURCHASE_ORDERS',
+    'SUPPLIERS',
+    'ACCOUNTING_FUNDAMENTALS',
+    'PNL_REPORTING',
+    'EXPENSE_TRACKING',
+    'CUSTOMER_CRM',
     'INTER_BRANCH_TRANSFER',
     'MULTI_BRANCH_TRANSFER',
     'DINING_TABLES',

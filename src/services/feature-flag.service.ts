@@ -6,7 +6,7 @@ export interface FeatureDefinition {
   name: string;
   description: string;
   category: 'AI & Automation' | 'Developer & APIs' | 'Fintech & Payments' | 'Enterprise ERP' | 'Supply Chain' | 'Hospitality' | 'Hardware & POS' | 'Communications';
-  minTier: 'STARTER' | 'GROWTH' | 'ENTERPRISE';
+  minTier: 'POS_ESSENTIAL' | 'STARTER' | 'GROWTH' | 'ENTERPRISE';
   defaultEnabled: boolean;
 }
 
@@ -22,13 +22,17 @@ export const FEATURE_KEY_ALIASES: Record<string, string> = {
   DINING_TABLES: 'RESTAURANT_KOT_TABLES',
   SPLIT_BILLS: 'RESTAURANT_KOT_TABLES',
   THERMAL_PRINTING: 'BARCODE_THERMAL_PRINT',
+  PURCHASE_ORDERS: 'INVENTORY_PURCHASING',
+  SUPPLIERS: 'INVENTORY_PURCHASING',
+  PNL_REPORTING: 'ACCOUNTING_FUNDAMENTALS',
+  EXPENSE_TRACKING: 'ACCOUNTING_FUNDAMENTALS',
+  PAYMENT_GATEWAY_INTEGRATIONS: 'KOKO_PAYMENT_GATEWAY',
 };
 
 export const CORE_STARTER_BASELINE_FEATURES = new Set([
   'POS_SALES',
   'BASIC_INVENTORY',
   'REPORTS_BASIC',
-  'CUSTOMER_CREDIT',
   'INTEGRATIONS_LOCAL',
 ]);
 
@@ -39,49 +43,49 @@ export function resolveCanonicalFeatureKey(rawKey: string): string {
 
 export const FEATURE_CATALOG: FeatureDefinition[] = [
   {
-    key: 'GEMINI_AI_COPILOT',
-    name: 'Gemini AI Copilot',
-    description: 'Natural language inventory, sales analytics, and automated chat assistant powered by Google Gemini',
-    category: 'AI & Automation',
-    minTier: 'ENTERPRISE',
+    key: 'BARCODE_THERMAL_PRINT',
+    name: 'Hardware Thermal & Barcode Print',
+    description: 'Zero-click silent thermal receipt printing via hardware bridge service',
+    category: 'Hardware & POS',
+    minTier: 'POS_ESSENTIAL',
     defaultEnabled: true,
   },
   {
-    key: 'HEADLESS_DEVELOPER_API',
-    name: 'Headless Developer API',
-    description: 'External eCommerce storefront, webhooks, and REST API access with API key governance',
-    category: 'Developer & APIs',
-    minTier: 'ENTERPRISE',
+    key: 'INVENTORY_PURCHASING',
+    name: 'Inventory & Purchasing',
+    description: 'Supplier directories, purchase orders, and stock replenishment workflows',
+    category: 'Supply Chain',
+    minTier: 'STARTER',
     defaultEnabled: true,
   },
   {
-    key: 'KOKO_PAYMENT_GATEWAY',
-    name: 'Koko BNPL Gateway',
-    description: 'Buy-Now-Pay-Later 3-installment gateway for online and POS checkouts',
-    category: 'Fintech & Payments',
-    minTier: 'GROWTH',
+    key: 'ACCOUNTING_FUNDAMENTALS',
+    name: 'Accounting Fundamentals',
+    description: 'Executive P&L statements, branch expense tracking, and foundational financial summaries',
+    category: 'Enterprise ERP',
+    minTier: 'STARTER',
     defaultEnabled: true,
   },
   {
-    key: 'LANKA_QR_PAYMENT',
-    name: 'LankaQR Payment Engine',
-    description: 'Central Bank of Sri Lanka EMVCo standard dynamic LankaQR generation',
-    category: 'Fintech & Payments',
-    minTier: 'GROWTH',
-    defaultEnabled: true,
-  },
-  {
-    key: 'SMS_OTP_GATEWAY',
-    name: 'Automated SMS Gateway',
-    description: 'Customer digital receipt notifications and staff two-factor OTP verification',
+    key: 'CUSTOMER_CRM',
+    name: 'Customer Management & CRM',
+    description: 'Customer profiles, loyalty points, warranty claims, and WhatsApp CRM inbox',
     category: 'Communications',
+    minTier: 'STARTER',
+    defaultEnabled: true,
+  },
+  {
+    key: 'CUSTOMER_CREDIT',
+    name: 'Customer Credit Ledger',
+    description: 'Customer credit accounts, split settlements, and debt repayment ledger',
+    category: 'Fintech & Payments',
     minTier: 'GROWTH',
     defaultEnabled: true,
   },
   {
     key: 'ERP_GENERAL_LEDGER',
-    name: 'ERP General Ledger & Accounting',
-    description: 'Double-entry bookkeeping, chart of accounts, and AP/AR aging reports',
+    name: 'Advanced ERP General Ledger & AP/AR',
+    description: 'Double-entry bookkeeping, chart of accounts, fiscal locks, VAT/SSCL reports, and AP/AR aging',
     category: 'Enterprise ERP',
     minTier: 'GROWTH',
     defaultEnabled: true,
@@ -96,7 +100,7 @@ export const FEATURE_CATALOG: FeatureDefinition[] = [
   },
   {
     key: 'MULTI_BRANCH_TRANSFER',
-    name: 'Inter-Branch Stock Movement',
+    name: 'Multi-Branch Management & Transfers',
     description: 'Branch-to-branch transfer requisitions, dispatch manifests, and receipt verification',
     category: 'Supply Chain',
     minTier: 'GROWTH',
@@ -104,18 +108,10 @@ export const FEATURE_CATALOG: FeatureDefinition[] = [
   },
   {
     key: 'RESTAURANT_KOT_TABLES',
-    name: 'Restaurant Tables & KOT Routing',
-    description: 'Floor plan table layout management and split-order Kitchen Order Ticket routing',
+    name: 'Restaurant KOT & Split Billing',
+    description: 'Floor plan table layout management, KOT routing, and N-way split billing',
     category: 'Hospitality',
     minTier: 'GROWTH',
-    defaultEnabled: true,
-  },
-  {
-    key: 'BARCODE_THERMAL_PRINT',
-    name: 'Hardware Thermal & Barcode Print',
-    description: 'Zero-click silent thermal receipt printing via hardware bridge service',
-    category: 'Hardware & POS',
-    minTier: 'STARTER',
     defaultEnabled: true,
   },
   {
@@ -126,15 +122,74 @@ export const FEATURE_CATALOG: FeatureDefinition[] = [
     minTier: 'GROWTH',
     defaultEnabled: true,
   },
+  {
+    key: 'KOKO_PAYMENT_GATEWAY',
+    name: 'Payment Gateway Integrations (Koko / PayHere)',
+    description: 'External card & BNPL 3-installment gateways for POS and online checkouts',
+    category: 'Fintech & Payments',
+    minTier: 'GROWTH',
+    defaultEnabled: true,
+  },
+  {
+    key: 'LANKA_QR_PAYMENT',
+    name: 'LankaQR Payment Engine',
+    description: 'Central Bank of Sri Lanka EMVCo standard dynamic LankaQR generation',
+    category: 'Fintech & Payments',
+    minTier: 'GROWTH',
+    defaultEnabled: true,
+  },
+  {
+    key: 'SMS_OTP_GATEWAY',
+    name: 'Automated SMS & Messaging Gateway',
+    description: 'Customer digital receipt notifications, WhatsApp triggers, and OTP verification',
+    category: 'Communications',
+    minTier: 'GROWTH',
+    defaultEnabled: true,
+  },
+  {
+    key: 'BATCH_EXPIRY_TRACKING',
+    name: 'Batch & Expiry Tracking (FEFO/FIFO)',
+    description: 'Automated lot/batch inventory control, expiry alerts, and FEFO stock depletion',
+    category: 'Supply Chain',
+    minTier: 'ENTERPRISE',
+    defaultEnabled: true,
+  },
+  {
+    key: 'HEADLESS_DEVELOPER_API',
+    name: 'Headless Web APIs & Webhooks',
+    description: 'External eCommerce storefront, webhooks, and REST API access with API key governance',
+    category: 'Developer & APIs',
+    minTier: 'ENTERPRISE',
+    defaultEnabled: true,
+  },
+  {
+    key: 'COURIER_INTEGRATIONS',
+    name: 'Courier & Dispatch Integrations',
+    description: 'Automated dispatch and status webhooks for Fardar, Koombiyo, PromptX, and Domex',
+    category: 'Supply Chain',
+    minTier: 'ENTERPRISE',
+    defaultEnabled: true,
+  },
+  {
+    key: 'GEMINI_AI_COPILOT',
+    name: 'Gemini AI Copilot & Operations Suite',
+    description: 'Natural language inventory, sales analytics, RAG chat assistant, and priority enterprise tooling',
+    category: 'AI & Automation',
+    minTier: 'ENTERPRISE',
+    defaultEnabled: true,
+  },
 ];
 
 const TIER_LEVELS: Record<string, number> = {
   FREE_TRIAL: 1,
-  STARTER: 1,
-  STANDARD: 2,
-  GROWTH: 2,
-  PROFESSIONAL: 2,
-  ENTERPRISE: 3,
+  POS_ESSENTIAL: 1,
+  ESSENTIAL: 1,
+  STARTER: 2,
+  STANDARD: 3,
+  GROWTH: 3,
+  PRO: 3,
+  PROFESSIONAL: 3,
+  ENTERPRISE: 4,
 };
 
 export class FeatureFlagService {

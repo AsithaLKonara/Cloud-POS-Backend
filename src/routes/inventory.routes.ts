@@ -38,8 +38,8 @@ router.get('/transfers', authenticateJWT, requirePermission("inventory:view_stoc
 router.post('/transfers', authenticateJWT, requirePermission("inventory:stock_transfers"), requirePlanFeature('INTER_BRANCH_TRANSFER'), auditLog('Transfer', 'CREATE'), createTransfer);
 router.put('/transfers/:id/status', authenticateJWT, requirePermission("inventory:stock_transfers"), requirePlanFeature('INTER_BRANCH_TRANSFER'), auditLog('Transfer', 'UPDATE'), updateTransferStatus);
 
-// Fardar Shipping integration
-router.post('/shipping/create', authenticateJWT, requirePermission("shipping:dispatch_fardar"), auditLog('Shipment', 'CREATE'), createShipment);
-router.get('/shipping/:trackingNumber', authenticateJWT, requirePermission("shipping:view_queue"), trackShipment);
+// Fardar & Courier Shipping integration (Enterprise Platform)
+router.post('/shipping/create', authenticateJWT, requirePermission("shipping:dispatch_fardar"), requirePlanFeature('COURIER_INTEGRATIONS'), auditLog('Shipment', 'CREATE'), createShipment);
+router.get('/shipping/:trackingNumber', authenticateJWT, requirePermission("shipping:view_queue"), requirePlanFeature('COURIER_INTEGRATIONS'), trackShipment);
 
 export default router;

@@ -117,4 +117,86 @@ describe('P2.2 Feature-Flag & Route Guard Enforcement Unification', () => {
     );
     expect(next).not.toHaveBeenCalled();
   });
+
+  it('enforces 4-tier package boundaries across POS_ESSENTIAL, STARTER, GROWTH, and ENTERPRISE', async () => {
+    // 1. POS_ESSENTIAL allows BARCODE_THERMAL_PRINT but blocks ACCOUNTING_FUNDAMENTALS & CUSTOMER_CRM
+    (prisma.tenant.findUnique as jest.Mock).mockResolvedValue({
+      id: 't-essential',
+      name: 'Essential Shop',
+      slug: 'essential-shop',
+      status: 'ACTIVE',
+      subscriptionTier: 'POS_ESSENTIAL',
+      settings: {},
+    });
+
+    const printNext = jest.fn();
+    await requirePlanFeature('BARCODE_THERMAL_PRINT')(
+      { tenantId: 't-essential' } as any,
+      { status: jest.fn().mockReturnThis(), json: jest.fn() } as any,
+      printNext
+    );
+    expect(printNext).toHaveBeenCalledTimes(1);
+
+    const pnlBlockedRes: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const pnlBlockedNext = jest.fn();
+    await requirePlanFeature('ACCOUNTING_FUNDAMENTALS')(
+      { tenantId: 't-essential' } as any,
+      pnlBlockedRes,
+      pnlBlockedNext
+    );
+    expect(pnlBlockedRes.status).toHaveBeenCalledWith(403);
+    expect(pnlBlockedNext).not.toHaveBeenCalled();
+
+    // 2. STARTER allows ACCOUNTING_FUNDAMENTALS & CUSTOMER_CRM, blocks CUSTOMER_CREDIT
+    (prisma.tenant.findUnique as jest.Mock).mockResolvedValue({
+      id: 't-starter-tier',
+      name: 'Starter Store',
+      slug: 'starter-store',
+      status: 'ACTIVE',
+      subscriptionTier: 'STARTER',
+      settings: {},
+    });
+
+    const crmNext = jest.fn();
+    await requirePlanFeature('CUSTOMER_CRM')(
+      { tenantId: 't-starter-tier' } as any,
+      { status: jest.fn().mockReturnThis(), json: jest.fn() } as any,
+      crmNext
+    );
+    expect(crmNext).toHaveBeenCalledTimes(1);
+
+    const creditBlockedRes: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await requirePlanFeature('CUSTOMER_CREDIT')(
+      { tenantId: 't-starter-tier' } as any,
+      creditBlockedRes,
+      jest.fn()
+    );
+    expect(creditBlockedRes.status).toHaveBeenCalledWith(403);
+
+    // 3. GROWTH allows CUSTOMER_CREDIT, blocks HEADLESS_DEVELOPER_API & COURIER_INTEGRATIONS
+    (prisma.tenant.findUnique as jest.Mock).mockResolvedValue({
+      id: 't-growth-tier',
+      name: 'Growth Store',
+      slug: 'growth-store',
+      status: 'ACTIVE',
+      subscriptionTier: 'GROWTH',
+      settings: {},
+    });
+
+    const creditAllowedNext = jest.fn();
+    await requirePlanFeature('CUSTOMER_CREDIT')(
+      { tenantId: 't-growth-tier' } as any,
+      { status: jest.fn().mockReturnThis(), json: jest.fn() } as any,
+      creditAllowedNext
+    );
+    expect(creditAllowedNext).toHaveBeenCalledTimes(1);
+
+    const courierBlockedRes: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await requirePlanFeature('COURIER_INTEGRATIONS')(
+      { tenantId: 't-growth-tier' } as any,
+      courierBlockedRes,
+      jest.fn()
+    );
+    expect(courierBlockedRes.status).toHaveBeenCalledWith(403);
+  });
 });

@@ -31,7 +31,7 @@ export interface ProvisionTenantDTO {
   name: string;
   slug?: string;
   businessType?: 'RETAIL' | 'RESTAURANT_CAFE' | 'SALON_SPA' | 'PHARMACY_CLINIC' | 'GROCERY_SUPERMARKET' | 'AUTOMOTIVE_SERVICES' | 'WHOLESALE_DISTRIBUTION' | 'GENERAL_SERVICES';
-  subscriptionTier?: 'FREE_TRIAL' | 'STARTER' | 'STANDARD' | 'PROFESSIONAL' | 'ENTERPRISE';
+  subscriptionTier?: 'FREE_TRIAL' | 'POS_ESSENTIAL' | 'STARTER' | 'STANDARD' | 'GROWTH' | 'PROFESSIONAL' | 'ENTERPRISE';
   maxBranches?: number;
   maxUsers?: number;
   currency?: string;
@@ -204,13 +204,16 @@ export class TenantService {
     let defaultUsers = 10;
     let status: 'ACTIVE' | 'TRIAL' = 'ACTIVE';
 
-    if (tier === 'FREE_TRIAL') {
+    if (tier === 'FREE_TRIAL' || tier === 'POS_ESSENTIAL') {
       defaultBranches = 1;
       defaultUsers = 2;
-      status = 'TRIAL';
+      if (tier === 'FREE_TRIAL') status = 'TRIAL';
     } else if (tier === 'STARTER') {
       defaultBranches = 1;
-      defaultUsers = 5;
+      defaultUsers = 2;
+    } else if (tier === 'GROWTH') {
+      defaultBranches = 3;
+      defaultUsers = 10;
     } else if (tier === 'PROFESSIONAL') {
       defaultBranches = 10;
       defaultUsers = 25;
