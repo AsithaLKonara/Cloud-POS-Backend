@@ -43,7 +43,7 @@ export function extractSubdomainFromHost(host?: string | null): string | null {
   }
   // e.g. store-alpha.xonitspace.com
   if (parts.length >= 3 && parts[0]) {
-    const reserved = ['www', 'app', 'api', 'admin', 'pos', 'platform'];
+    const reserved = ['www', 'app', 'api', 'admin', 'pos', 'platform', 'erp'];
     if (!reserved.includes(parts[0])) {
       return parts[0];
     }

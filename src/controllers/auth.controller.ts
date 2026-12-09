@@ -7,6 +7,7 @@ import { redisClient } from "../config/redis";
 import { logger } from "../utils/logger";
 import { generateFingerprint } from "../utils/jwt";
 import { getAdaptiveCookieOptions } from "../utils/cookie-helper";
+import { extractSubdomainFromHost } from "../middlewares/tenant.middleware";
 
 const setTokenCookies = (req: Request, res: Response, accessToken: string, refreshToken: string) => {
   res.cookie("laural_access_token", accessToken, getAdaptiveCookieOptions(req, {
@@ -91,12 +92,15 @@ export class AuthController {
       const userAgent = (req.headers['user-agent'] as string) || 'unknown';
       const fingerprint = generateFingerprint(ip, userAgent);
 
+      const hostHeader = (req.headers['x-forwarded-host'] as string) || req.headers['host'] || req.hostname;
+      const subdomainSlug = extractSubdomainFromHost(hostHeader);
+
       const result = await AuthService.loginUser({
         email,
         password,
         fingerprint,
-        tenantId: (req as any).tenantId || bodyTenantId || null,
-        tenantSlug: (req as any).tenantSlug || bodyTenantSlug || null,
+        tenantId: bodyTenantId || null,
+        tenantSlug: bodyTenantSlug || subdomainSlug || null,
       });
 
       // Clear failure counters on successful login
